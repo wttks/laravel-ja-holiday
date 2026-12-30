@@ -36,10 +36,10 @@ class UpdateHolidaysCommand extends Command
             foreach ($e->changes->lines() as $line) {
                 $this->line('  '.$line);
             }
-            if ($e->repeated) {
-                $this->line('  前回止めたものと同じ内容のため、確認役は呼んでいません（お知らせも送っていません）。');
-            }
             $this->line("  内容を確かめ、正しければ php artisan ja-holiday:update --force={$e->pendingId} で取り込んでください。");
+            $this->line($e->autoApplyOn !== null
+                ? "  内閣府のデータが同じままなら、{$e->autoApplyOn} 以降の更新で反映します。"
+                : '  待つ間に日付が来る変更を含むか、待つ日数が 0 のため、自動では反映しません。');
 
             return self::FAILURE;
         } catch (HolidayDownloadException|InvalidHolidayDataException $e) {
