@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /*
- * テスト専用: HolidayUpdater の名前空間の unlink() を差し替え、保留データの削除だけ失敗させる
+ * テスト専用: HolidayUpdater の名前空間の unlink() を差し替え、保留データ・記録の削除だけ失敗させる
  * （root で動くテストでは権限で失敗させられないため）。
  * 名前空間の関数は最初の呼び出しで解決が固定されるので、テストより先に読み込む（TestCase.php で require）。
  */
@@ -12,6 +12,8 @@ namespace Wttks\JaHoliday\Tests\Support {
     final class UnlinkFailure
     {
         public static bool $pending = false;
+
+        public static bool $staged = false;
     }
 }
 
@@ -20,7 +22,8 @@ namespace Wttks\JaHoliday {
 
     function unlink(string $filename): bool
     {
-        if (UnlinkFailure::$pending && str_ends_with($filename, '.pending')) {
+        if ((UnlinkFailure::$pending && str_ends_with($filename, '.pending'))
+            || (UnlinkFailure::$staged && str_ends_with($filename, '.staged.json'))) {
             trigger_error("unlink({$filename}): Operation not permitted", E_USER_WARNING);
 
             return false;

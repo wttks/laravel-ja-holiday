@@ -143,7 +143,7 @@ class UpdateHolidaysCommandTest extends TestCase
         unset($other['2027-01-01']);
         Http::fake([self::URL => Http::sequence()->push($stopped)->push($this->csvOf($other))]);
 
-        $id = HolidayUpdater::pendingId($stopped);
+        $id = HolidayUpdater::pendingId($stopped, $this->bundled());
         $this->artisan('ja-holiday:update')
             ->expectsOutputToContain('17件 → 16件に減って')
             ->expectsOutputToContain('削除 2027-02-23 天皇誕生日')
@@ -208,15 +208,15 @@ class UpdateHolidaysCommandTest extends TestCase
         $this->artisan('ja-holiday:update')->assertExitCode(1);   // A を確認してもらう
         $this->artisan('ja-holiday:update')->assertExitCode(1);   // その間に B で止まる
 
-        $this->artisan('ja-holiday:update', ['--force' => HolidayUpdater::pendingId($a)])
-            ->expectsOutputToContain('指定した識別子のものと違います')
+        $this->artisan('ja-holiday:update', ['--force' => HolidayUpdater::pendingId($a, $this->bundled())])
+            ->expectsOutputToContain('指定した識別子のときから変わっています')
             ->assertExitCode(1);
 
         $this->assertTrue(JaHoliday::isHoliday('2027-02-23'));
         $this->assertTrue(JaHoliday::isHoliday('2027-07-19'));
 
         // B の識別子なら B が入る（大文字・前後の空白も受け付ける）
-        $this->artisan('ja-holiday:update', ['--force' => ' '.strtoupper(HolidayUpdater::pendingId($b)).' '])->assertExitCode(0);
+        $this->artisan('ja-holiday:update', ['--force' => ' '.strtoupper(HolidayUpdater::pendingId($b, $this->bundled())).' '])->assertExitCode(0);
         $this->assertFalse(JaHoliday::isHoliday('2027-07-19'));
     }
 
@@ -260,7 +260,7 @@ class UpdateHolidaysCommandTest extends TestCase
         file_put_contents($this->pendingPath(), $raw);
         Http::fake();
 
-        $this->artisan('ja-holiday:update', ['--force' => HolidayUpdater::pendingId($raw)])
+        $this->artisan('ja-holiday:update', ['--force' => HolidayUpdater::pendingId($raw, $this->bundled())])
             ->expectsOutputToContain($message)
             ->assertExitCode(1);
 
@@ -276,7 +276,7 @@ class UpdateHolidaysCommandTest extends TestCase
         $this->artisan('ja-holiday:update')->assertExitCode(1);
 
         CarbonImmutable::setTestNow('2027-03-01 10:00:00 Asia/Tokyo');
-        $this->artisan('ja-holiday:update', ['--force' => HolidayUpdater::pendingId($raw)])
+        $this->artisan('ja-holiday:update', ['--force' => HolidayUpdater::pendingId($raw, $this->bundled())])
             ->expectsOutputToContain('今日より前の祝日が変わっています（2027-02-23）')
             ->assertExitCode(1);
     }
