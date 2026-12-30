@@ -76,6 +76,7 @@ class JaHolidayServiceProvider extends ServiceProvider
                 new SendHolidayUpdateMail,
                 (string) $app['config']->get('ja-holiday.source_url'),
                 (int) $app['config']->get('ja-holiday.timeout', 30),
+                max(0, (int) $app['config']->get('ja-holiday.settle_days', 0)),
             );
         });
     }

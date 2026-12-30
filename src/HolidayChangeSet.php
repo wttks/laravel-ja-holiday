@@ -40,6 +40,20 @@ final class HolidayChangeSet
         $this->renamed = $renamed;
     }
 
+    /**
+     * 変更のあった日付のうち、いちばん前の日（変更が無ければ null）
+     */
+    public function firstDate(): ?string
+    {
+        $dates = array_keys($this->added + $this->removed + $this->renamed);
+        if ($dates === []) {
+            return null;
+        }
+        sort($dates);
+
+        return (string) $dates[0];
+    }
+
     public function isEmpty(): bool
     {
         return $this->added === [] && $this->removed === [] && $this->renamed === [];

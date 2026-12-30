@@ -16,5 +16,6 @@ final class HolidaysUpdated
         public readonly HolidayChangeSet $changes,
         public readonly ReviewResult $review,
         public readonly bool $forced = false,
+        public readonly string $note = '',
     ) {}
 }
