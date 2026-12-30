@@ -960,29 +960,6 @@ class UpdateHolidaysCommandTest extends TestCase
 }
 
 /**
- * テスト用の確認役（null なら使えない＝例外）
- */
-final class FakeReviewer implements HolidayChangeReviewer
-{
-    public int $calls = 0;
-
-    /**
-     * @param  string|null  $advanceTo  判断の間に進める時刻（日付の変わり目の再現用）
-     */
-    public function __construct(private readonly ?ReviewResult $result, private readonly ?string $advanceTo = null) {}
-
-    public function review(HolidayChangeSet $changes): ReviewResult
-    {
-        $this->calls++;
-        if ($this->advanceTo !== null) {
-            CarbonImmutable::setTestNow($this->advanceTo);
-        }
-
-        return $this->result ?? throw new RuntimeException('AI が使えない');
-    }
-}
-
-/**
  * 作るときに失敗する確認役（API キーが無い想定）
  */
 final class BrokenReviewer implements HolidayChangeReviewer

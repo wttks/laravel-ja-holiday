@@ -100,6 +100,29 @@ php artisan ja-holiday:update --force=ab12cd34   # 確認役が止めた「保�
 Schedule::command('ja-holiday:update')->monthlyOn(10, '04:00');
 ```
 
+### 待ってから反映する（`settle_days`）
+
+内閣府のデータが一時的に誤っていても、数日のうちに直ることが多い。`settle_days` を 1 以上にすると、
+確認役が認めた変更をすぐ保存せず「反映待ち」にして、その日数だけ様子を見る（既定 0＝すぐ反映）。
+
+- 見つけた日＋`settle_days` 日（反映する日）以降の最初の更新で、**取得した中身が見つけたときと同じなら**反映する
+- 待つ間に中身が変わったら（内閣府が直したら）、新しい中身を確認役に渡し直し、その日から数え直す
+- 待つ間に変更が無くなったら（元に戻ったら）、反映待ちを捨てる
+- **反映する日より前の日付の変更を含むときは待たない**（待つとその日の判定が古いまま過ぎるため。年明けに今年の分を補う場合も）
+- `--force=識別子`（人が確かめたもの）は待たない
+- 同じ中身なら確認役は最初の1回だけ呼ぶ（判断は記録しておき、反映するときのメールにも載せる）
+- 待つ間に保存済みのデータが変わったら（`--force` で別の変更を入れた等）、確認役が見た差分と違うので数え直す
+- 反映待ちの記録は `<保存先>.staged.json`（中身と比べた元データのハッシュ・見つけた日・確認役の判断）。壊れていたら数え直す
+- 知らせ（イベント `HolidayUpdateStaged`・メール）は新しく反映待ちにしたときだけ。反映したときは `HolidaysUpdated`
+- コマンドの終了コードは、反映待ちにしたとき・待っているときも 0
+
+**日数を数えるため、1 以上にするときは毎日動かす。**
+
+```php
+// routes/console.php（settle_days を 7 にした場合）
+Schedule::command('ja-holiday:update')->dailyAt('04:00');
+```
+
 ### どうしても取り込めないとき（手で置く）
 
 内閣府が過去の行の表記を直したなど、`--force` でも通らない正しいデータを入れるときは、
@@ -164,11 +187,12 @@ final class AiHolidayReviewer implements HolidayChangeReviewer
 
 | イベント | 出るとき |
 |---|---|
-| `Events\HolidaysUpdated` | 変更のあるデータを取り込んだ（`changes`・`review`・`forced`） |
+| `Events\HolidaysUpdated` | 変更のあるデータを取り込んだ（`changes`・`review`・`forced`・`note`＝待って反映した／待たずに反映した理由） |
+| `Events\HolidayUpdateStaged` | 確認役が認めた変更を反映待ちにした（`changes`・`review`・`applyOn`）。`settle_days` が 1 以上のときだけ |
 | `Events\HolidayUpdateRejected` | 確認役が止めた（`changes`・`review`・`pendingId`＝`--force` に渡す識別子） |
 | `Events\HolidayUpdateFailed` | 取得の失敗・壊れたデータ・保存の失敗（`message`・`exception`） |
 
-`config('ja-holiday.notify.mail')` に宛先があれば、この3つをメールで知らせる（`.env` の `JA_HOLIDAY_NOTIFY_MAIL` にカンマ区切り）。
+`config('ja-holiday.notify.mail')` に宛先があれば、これらをメールで知らせる（`.env` の `JA_HOLIDAY_NOTIFY_MAIL` にカンマ区切り）。
 
 - 宛先ごとに1通ずつ送る（1件の宛先の誤りで他の宛先に届かなくならない・互いのアドレスも見えない）。前後の空白を除いて同じ宛先は1通にする
 - メールはイベントのリスナーではなく、更新処理がイベントより先に直接送る（利用側のリスナーが例外を投げてもメールは届く）
@@ -189,6 +213,7 @@ final class AiHolidayReviewer implements HolidayChangeReviewer
 | `min_rows` | 500 | 全体の最低件数 |
 | `min_per_year` | 9 | どの年にも必要な件数（1955年の 9件が最少） |
 | `max_years_ahead` | 2 | 最後の年は今年＋この年数まで（取得時だけ） |
+| `settle_days` | 0（`JA_HOLIDAY_SETTLE_DAYS`） | 変更を見つけてから反映するまで待つ日数（0 ならすぐ） |
 | `required_dates` | `['01-01', '11-23']` | どの年にも必ずある月日（法改正で変わったら直す・空なら確かめない） |
 | `reviewer` | null | 確認役のクラス名（null なら機械判定） |
 | `rule.min_per_year` / `rule.since_year` | 15 / 2000 | 機械判定の基準（実データの最少は 2000・2003・2004・2011年の 15件） |
