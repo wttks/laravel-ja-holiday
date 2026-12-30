@@ -10,18 +10,30 @@ namespace Wttks\JaHoliday\Review;
 final class ReviewResult
 {
     /**
-     * @param  list<string>  $evidence  根拠（URL など）
+     * 根拠（URL など）。文字列以外が渡されても文字列にそろえる（メールが送れなくなるのを防ぐ）
+     *
+     * @var list<string>
+     */
+    public readonly array $evidence;
+
+    /**
+     * @param  array<mixed>  $evidence  根拠（URL など）
      */
     public function __construct(
         public readonly bool $approved,
         public readonly string $reason,
         public readonly string $reviewer,
-        public readonly array $evidence = [],
+        array $evidence = [],
         public readonly bool $fallback = false,
-    ) {}
+    ) {
+        $this->evidence = array_values(array_map(
+            static fn (mixed $item): string => is_scalar($item) || $item instanceof \Stringable ? (string) $item : (string) json_encode($item, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            $evidence,
+        ));
+    }
 
     /**
-     * @param  list<string>  $evidence
+     * @param  array<mixed>  $evidence
      */
     public static function approve(string $reason, string $reviewer, array $evidence = []): self
     {
@@ -29,7 +41,7 @@ final class ReviewResult
     }
 
     /**
-     * @param  list<string>  $evidence
+     * @param  array<mixed>  $evidence
      */
     public static function reject(string $reason, string $reviewer, array $evidence = []): self
     {

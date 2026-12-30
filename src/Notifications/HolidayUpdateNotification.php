@@ -40,7 +40,7 @@ final class HolidayUpdateNotification extends Notification
                 ->subject("[{$app}] 祝日データの更新に失敗しました")
                 ->line('内閣府の祝日 CSV の取得・保存に失敗しました。保存済みの祝日データは書き換えていません。')
                 ->line('いまの祝日データで判定できているか（祝日の判定でエラーになっていないか）を確かめてください。')
-                ->line('理由: '.$this->event->message)
+                ->line('理由: '.self::plain($this->event->message))
                 ->line('翌年分が取り込めないままだと、その年の営業日を判定できません。');
         }
 
@@ -48,7 +48,8 @@ final class HolidayUpdateNotification extends Notification
             $mail->error()
                 ->subject("[{$app}] 祝日データの変更を取り込みませんでした（確認が必要です）")
                 ->line('内閣府の祝日 CSV に変更がありましたが、確認役が取り込みを止めました。')
-                ->line('内容を確かめ、正しければ `php artisan ja-holiday:update --force` で取り込んでください。');
+                ->line("内容を確かめ、正しければ `php artisan ja-holiday:update --force={$this->event->pendingId}` で取り込んでください。")
+                ->line('止めた変更の日付を過ぎると --force でも取り込めません（過去の祝日は変わらないため）。その場合は README の「手で置く」を参照してください。');
         } else {
             $mail->subject("[{$app}] 祝日データを更新しました")
                 ->line($this->event->forced
@@ -58,7 +59,7 @@ final class HolidayUpdateNotification extends Notification
 
         $mail->line('変更:');
         foreach ($this->event->changes->lines() as $line) {
-            $mail->line('・'.$line);
+            $mail->line('・'.self::plain($line));
         }
 
         return $this->withReview($mail, $this->event->review);
@@ -66,13 +67,21 @@ final class HolidayUpdateNotification extends Notification
 
     private function withReview(MailMessage $mail, ReviewResult $review): MailMessage
     {
-        $mail->line('確認役: '.$review->reviewer.($review->fallback ? '（本来の確認役が使えず機械判定）' : ''))
-            ->line('判断: '.($review->approved ? '取り込む' : '止める').' — '.$review->reason);
+        $mail->line('確認役: '.self::plain($review->reviewer).($review->fallback ? '（本来の確認役が使えず機械判定）' : ''))
+            ->line('判断: '.($review->approved ? '取り込む' : '止める').' — '.self::plain($review->reason));
 
         foreach ($review->evidence as $evidence) {
-            $mail->line('根拠: '.$evidence);
+            $mail->line('根拠: '.self::plain($evidence));
         }
 
         return $mail;
+    }
+
+    /**
+     * 取得元・確認役から来た文字をマークダウンとして解釈させない（リンクや強調にしない）
+     */
+    private static function plain(string $text): string
+    {
+        return (string) preg_replace('/([\\\\`*_\[\]()#!<>|~])/', '\\\\$1', $text);
     }
 }

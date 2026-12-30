@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Wttks\JaHoliday\Tests;
 
+require_once __DIR__.'/Support/UnlinkFailure.php';
+
 use Carbon\CarbonImmutable;
 use Orchestra\Testbench\TestCase as OrchestraTestCase;
 use Wttks\JaHoliday\HolidayCsvParser;

@@ -12,8 +12,12 @@ use Wttks\JaHoliday\Review\ReviewResult;
  */
 final class HolidayUpdateRejected
 {
+    /**
+     * @param  string  $pendingId  保留データの識別子（--force=識別子 で取り込む）
+     */
     public function __construct(
         public readonly HolidayChangeSet $changes,
         public readonly ReviewResult $review,
+        public readonly string $pendingId,
     ) {}
 }

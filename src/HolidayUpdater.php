@@ -13,9 +13,11 @@ use Throwable;
 use Wttks\JaHoliday\Events\HolidaysUpdated;
 use Wttks\JaHoliday\Events\HolidayUpdateFailed;
 use Wttks\JaHoliday\Events\HolidayUpdateRejected;
+use Wttks\JaHoliday\Exceptions\HolidayDataUnreadableException;
 use Wttks\JaHoliday\Exceptions\HolidayDownloadException;
 use Wttks\JaHoliday\Exceptions\HolidayUpdateRejectedException;
 use Wttks\JaHoliday\Exceptions\InvalidHolidayDataException;
+use Wttks\JaHoliday\Listeners\SendHolidayUpdateMail;
 use Wttks\JaHoliday\Review\HolidayChangeReviewer;
 use Wttks\JaHoliday\Review\ReviewResult;
 use Wttks\JaHoliday\Review\RuleBasedReviewer;
@@ -24,11 +26,13 @@ use Wttks\JaHoliday\Review\RuleBasedReviewer;
  * 内閣府の祝日 CSV を取得して storage に保存する。
  *
  * 1. ロックを取る（取得から保存まで。同時に走った更新で古いデータに巻き戻さない）
- * 2. 取得（HTTP 200 だけ）。--force のときは取得せず、確認役が止めたときに取っておいた保留データを使う
+ * 2. 取得（HTTP 200 だけ）。--force=識別子 のときは取得せず、確認役が止めたときに取っておいた保留データを使う
+ *    （識別子＝保留データの中身のハッシュ。止めたときの出力・メールに載せ、人が確かめたものと一致するときだけ入れる）
  * 3. 読み込み → データ全体の検証（HolidayDataValidator）→ 同梱より古いなら保存しない（使われないため）
  * 4. いまのデータと比べる。いまのデータの年の範囲で今日より前の日付が変わっていたら壊れたデータとして止める
  * 5. 変更が無ければ保存だけ。変更があれば確認役に渡す。止められたら保留データとして取っておく
- * 6. 一時ファイルに書いてから差し替える。イベントはロックを外してから出し、受け手の例外は結果を変えない
+ * 6. 確認役が終わった時点で日付が変わっていたら、過去の変更をもう一度確かめる
+ * 7. 一時ファイルに書いてから差し替える。メール・イベントはロックを外してから出し、受け手やログの失敗は結果を変えない
  *
  * 「今日」は日本時間（日本の祝日の更新なので、アプリのタイムゾーンに左右されない）。
  */
@@ -51,6 +55,7 @@ class HolidayUpdater
         private readonly Closure $reviewer,
         private readonly RuleBasedReviewer $fallbackReviewer,
         private readonly Dispatcher $events,
+        private readonly SendHolidayUpdateMail $mailer,
         private readonly string $sourceUrl,
         private readonly int $timeout,
     ) {}
@@ -64,33 +69,41 @@ class HolidayUpdater
     }
 
     /**
-     * @param  bool  $force  確認役が止めた保留データを、確認役を通さずに取り込む
+     * 保留データの識別子（中身の SHA-256 の先頭8文字）
+     */
+    public static function pendingId(string $raw): string
+    {
+        return substr(hash('sha256', $raw), 0, 8);
+    }
+
+    /**
+     * @param  string|null  $forcePendingId  確認役が止めた保留データを、確認役を通さずに取り込む（その識別子）
      * @return array{status: string, count: int, first_year: int, last_year: int, path: string, changes: HolidayChangeSet, review: ReviewResult|null}
      *
-     * @throws HolidayDownloadException 取得・保存に失敗した（--force で保留データが無いときも）
+     * @throws HolidayDownloadException 取得・保存に失敗した（保留データが無い・識別子が違うときも）
      * @throws InvalidHolidayDataException 取得した CSV の中身がおかしい
      * @throws HolidayUpdateRejectedException 確認役が変更を認めなかった
      */
-    public function update(bool $force = false): array
+    public function update(?string $forcePendingId = null): array
     {
         try {
             $path = $this->holidays->storagePath();
             $this->ensureDirectory(dirname($path));
-            $result = $this->withLock($path.'.lock', fn (): array => $this->run($path, $force));
+            $result = $this->withLock($path.'.lock', fn (): array => $this->run($path, $forcePendingId));
         } catch (HolidayUpdateRejectedException $e) {
-            $this->dispatch(new HolidayUpdateRejected($e->changes, $e->review));
+            $this->notify(new HolidayUpdateRejected($e->changes, $e->review, $e->pendingId));
             throw $e;
         } catch (HolidayDownloadException|InvalidHolidayDataException $e) {
-            $this->dispatch(new HolidayUpdateFailed($e->getMessage(), $e));
+            $this->notify(new HolidayUpdateFailed($e->getMessage(), $e));
             throw $e;
         } catch (Throwable $e) {
             $wrapped = new HolidayDownloadException('祝日データの更新に失敗しました: '.$e->getMessage(), 0, $e);
-            $this->dispatch(new HolidayUpdateFailed($wrapped->getMessage(), $e));
+            $this->notify(new HolidayUpdateFailed($wrapped->getMessage(), $e));
             throw $wrapped;
         }
 
         if ($result['status'] === self::STATUS_UPDATED && $result['review'] !== null) {
-            $this->dispatch(new HolidaysUpdated($result['changes'], $result['review'], $force));
+            $this->notify(new HolidaysUpdated($result['changes'], $result['review'], $forcePendingId !== null));
         }
 
         return $result;
@@ -99,9 +112,10 @@ class HolidayUpdater
     /**
      * @return array{status: string, count: int, first_year: int, last_year: int, path: string, changes: HolidayChangeSet, review: ReviewResult|null}
      */
-    private function run(string $path, bool $force): array
+    private function run(string $path, ?string $forcePendingId): array
     {
-        $raw = $force ? $this->readPending() : $this->download();
+        $force = $forcePendingId !== null;
+        $raw = $force ? $this->readPending($forcePendingId) : $this->download();
 
         // 取得の後に「今日」を決める（取得中に日付が変わっても古い今日で比べない）
         $today = CarbonImmutable::now(self::TIMEZONE);
@@ -120,12 +134,7 @@ class HolidayUpdater
         $this->holidays->flush();
         $changes = new HolidayChangeSet($this->baseline(), $next, $today->format('Y-m-d'));
 
-        $past = $changes->pastDates();
-        if ($past !== []) {
-            throw new InvalidHolidayDataException(
-                '今日より前の祝日が変わっています（'.implode('・', array_slice($past, 0, 5)).(count($past) > 5 ? ' ほか' : '').'）。取得したデータが壊れている可能性があるため保存しません。'
-            );
-        }
+        $this->assertNoPastChanges($changes);
 
         $review = null;
         if (! $changes->isEmpty()) {
@@ -133,7 +142,7 @@ class HolidayUpdater
                 ? ReviewResult::approve('--force で保留データを取り込み（人が確認済み）', 'force')
                 : $this->review($changes);
 
-            Log::info('[ja-holiday] 祝日データの変更', [
+            $this->log('info', '[ja-holiday] 祝日データの変更', [
                 'changes' => $changes->lines(),
                 'approved' => $review->approved,
                 'reviewer' => $review->reviewer,
@@ -143,9 +152,15 @@ class HolidayUpdater
             ]);
 
             if (! $review->approved) {
-                // 止めたデータを取っておき、人が確かめたら --force でこれを取り込む
+                // 止めたデータを取っておき、人が確かめたら --force=識別子 でこれを取り込む
                 $this->write($this->pendingPath(), $raw);
-                throw new HolidayUpdateRejectedException($changes, $review);
+                throw new HolidayUpdateRejectedException($changes, $review, self::pendingId($raw));
+            }
+
+            // 確認役の間に日付が変わっていたら、過去になった変更が無いかもう一度確かめる
+            $now = CarbonImmutable::now(self::TIMEZONE)->format('Y-m-d');
+            if ($now !== $changes->today) {
+                $this->assertNoPastChanges(new HolidayChangeSet($changes->current, $next, $now));
             }
         }
 
@@ -155,9 +170,10 @@ class HolidayUpdater
             $this->holidays->flush();
         }
 
-        // 取り込めた（変更なしも含む）なら古い保留データは要らない
-        if (is_file($this->pendingPath())) {
-            unlink($this->pendingPath());
+        // 取り込めた（変更なしも含む）なら古い保留データは要らない。消せなくても保存は済んでいるので失敗にしない
+        // （残った保留データは識別子が違えば --force で入らない）
+        if (is_file($this->pendingPath()) && ! @unlink($this->pendingPath())) {
+            $this->log('warning', '[ja-holiday] 古い保留データを消せませんでした', ['path' => $this->pendingPath()]);
         }
 
         return [
@@ -187,7 +203,7 @@ class HolidayUpdater
         return $response->body();
     }
 
-    private function readPending(): string
+    private function readPending(string $id): string
     {
         $pending = $this->pendingPath();
         if (! is_file($pending)) {
@@ -203,11 +219,30 @@ class HolidayUpdater
             throw new HolidayDownloadException("保留データを読めませんでした: {$pending}");
         }
 
+        // 確かめたあとに別の取得で保留データが入れ替わっていたら入れない
+        if (! hash_equals(self::pendingId($raw), strtolower(trim($id)))) {
+            throw new HolidayDownloadException('保留データが、指定した識別子のものと違います（確かめた後に入れ替わった可能性があります）。最新のお知らせで内容と識別子を確かめてください。');
+        }
+
         return $raw;
     }
 
     /**
-     * 比べる基準＝いま使っているデータ。保存済みが壊れていたら同梱（新しいもので直せるように）
+     * いまのデータの年の範囲で、今日より前の日付が変わっていたら止める（--force でも）
+     */
+    private function assertNoPastChanges(HolidayChangeSet $changes): void
+    {
+        $past = $changes->pastDates();
+        if ($past !== []) {
+            throw new InvalidHolidayDataException(
+                '今日より前の祝日が変わっています（'.implode('・', array_slice($past, 0, 5)).(count($past) > 5 ? ' ほか' : '').'）。取得したデータが壊れている可能性があるため保存しません。'
+            );
+        }
+    }
+
+    /**
+     * 比べる基準＝いま使っているデータ。保存済みが壊れていたら同梱（新しいもので直せるように）。
+     * 読めない（権限等）ときは中身が正しいかもしれないので、上書きせず止める
      *
      * @return array<string, string>
      */
@@ -215,8 +250,10 @@ class HolidayUpdater
     {
         try {
             return $this->holidays->all();
+        } catch (HolidayDataUnreadableException $e) {
+            throw $e;
         } catch (InvalidHolidayDataException $e) {
-            Log::warning('[ja-holiday] 保存済みの祝日 CSV が壊れているため、同梱の CSV と比べます', ['error' => $e->getMessage()]);
+            $this->log('warning', '[ja-holiday] 保存済みの祝日 CSV が壊れているため、同梱の CSV と比べます', ['error' => $e->getMessage()]);
 
             return $this->holidays->bundled();
         }
@@ -234,21 +271,55 @@ class HolidayUpdater
 
             return $reviewer->review($changes);
         } catch (Throwable $e) {
-            Log::warning('[ja-holiday] 確認役が使えないため機械判定に戻します', ['reviewer' => $name, 'error' => $e->getMessage()]);
+            $this->log('warning', '[ja-holiday] 確認役が使えないため機械判定に戻します', ['reviewer' => $name, 'error' => $e->getMessage()]);
 
             return $this->fallbackReviewer->review($changes)->asFallback($name.' が使えなかったため: '.$e->getMessage());
         }
     }
 
     /**
-     * イベントを出す。受け手の例外は更新の結果を変えない（ログに残す）
+     * メールを送ってからイベントを出す。メールはイベントのリスナーにしない
+     * （利用側のリスナーが先に例外を投げると、後のリスナーが呼ばれずメールが届かないため）。
+     * どちらの失敗も更新の結果を変えない
      */
-    private function dispatch(object $event): void
+    private function notify(HolidaysUpdated|HolidayUpdateRejected|HolidayUpdateFailed $event): void
     {
+        try {
+            $this->mailer->handle($event);
+        } catch (Throwable $e) {
+            self::report($e);
+        }
+
         try {
             $this->events->dispatch($event);
         } catch (Throwable $e) {
+            self::report($e);
+        }
+    }
+
+    /**
+     * 例外を報告する。報告そのものが失敗しても更新の結果を変えない（PHP のエラーログに残す）
+     */
+    public static function report(Throwable $e): void
+    {
+        try {
             report($e);
+        } catch (Throwable $reportFailure) {
+            error_log('[ja-holiday] 例外を報告できませんでした: '.$e->getMessage().' / '.$reportFailure->getMessage());
+        }
+    }
+
+    /**
+     * ログに書く。ログが書けなくても更新は止めない（PHP のエラーログに残す）
+     *
+     * @param  array<string, mixed>  $context
+     */
+    private function log(string $level, string $message, array $context = []): void
+    {
+        try {
+            Log::log($level, $message, $context);
+        } catch (Throwable $e) {
+            error_log($message.'（ログに書けませんでした: '.$e->getMessage().'）');
         }
     }
 

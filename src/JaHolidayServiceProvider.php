@@ -5,13 +5,9 @@ declare(strict_types=1);
 namespace Wttks\JaHoliday;
 
 use Illuminate\Contracts\Events\Dispatcher;
-use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
 use Wttks\JaHoliday\Console\Commands\UpdateHolidaysCommand;
-use Wttks\JaHoliday\Events\HolidaysUpdated;
-use Wttks\JaHoliday\Events\HolidayUpdateFailed;
-use Wttks\JaHoliday\Events\HolidayUpdateRejected;
 use Wttks\JaHoliday\Listeners\SendHolidayUpdateMail;
 use Wttks\JaHoliday\Review\HolidayChangeReviewer;
 use Wttks\JaHoliday\Review\RuleBasedReviewer;
@@ -77,6 +73,7 @@ class JaHolidayServiceProvider extends ServiceProvider
                 static fn (): HolidayChangeReviewer => $app->make(HolidayChangeReviewer::class),
                 $app->make(RuleBasedReviewer::class),
                 $app->make(Dispatcher::class),
+                new SendHolidayUpdateMail,
                 (string) $app['config']->get('ja-holiday.source_url'),
                 (int) $app['config']->get('ja-holiday.timeout', 30),
             );
@@ -88,11 +85,6 @@ class JaHolidayServiceProvider extends ServiceProvider
         $this->publishes([
             __DIR__.'/../config/ja-holiday.php' => config_path('ja-holiday.php'),
         ], 'ja-holiday-config');
-
-        // 宛先が無ければリスナーの中で何もしない
-        Event::listen(HolidaysUpdated::class, SendHolidayUpdateMail::class);
-        Event::listen(HolidayUpdateRejected::class, SendHolidayUpdateMail::class);
-        Event::listen(HolidayUpdateFailed::class, SendHolidayUpdateMail::class);
 
         if ($this->app->runningInConsole()) {
             $this->commands([

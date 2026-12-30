@@ -16,20 +16,21 @@ use Wttks\JaHoliday\HolidayUpdater;
 class UpdateHolidaysCommand extends Command
 {
     protected $signature = 'ja-holiday:update
-        {--force : 確認役が止めた変更を取り込む（今日より前の変更・データの崩れは取り込まない）}';
+        {--force= : 確認役が止めた保留データを取り込む。値は止めたときに出た識別子（今日より前の変更・データの崩れは取り込まない）}';
 
     protected $description = '内閣府の祝日 CSV を取得して保存する';
 
     public function handle(HolidayUpdater $updater): int
     {
         try {
-            $result = $updater->update((bool) $this->option('force'));
+            $id = $this->option('force');
+            $result = $updater->update(is_string($id) ? $id : null);
         } catch (HolidayUpdateRejectedException $e) {
             $this->error($e->getMessage());
             foreach ($e->changes->lines() as $line) {
                 $this->line('  '.$line);
             }
-            $this->line('  内容を確かめ、正しければ --force で取り込んでください。');
+            $this->line("  内容を確かめ、正しければ php artisan ja-holiday:update --force={$e->pendingId} で取り込んでください。");
 
             return self::FAILURE;
         } catch (HolidayDownloadException|InvalidHolidayDataException $e) {
