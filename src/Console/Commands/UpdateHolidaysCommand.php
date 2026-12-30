@@ -6,29 +6,49 @@ namespace Wttks\JaHoliday\Console\Commands;
 
 use Illuminate\Console\Command;
 use Wttks\JaHoliday\Exceptions\HolidayDownloadException;
+use Wttks\JaHoliday\Exceptions\HolidayUpdateRejectedException;
 use Wttks\JaHoliday\Exceptions\InvalidHolidayDataException;
 use Wttks\JaHoliday\HolidayUpdater;
 
 /**
- * 内閣府の祝日 CSV を取得して保存する。失敗したら終了コード 1（スケジューラの失敗通知で拾う）
+ * 内閣府の祝日 CSV を取得して保存する。失敗・止めたときは終了コード 1（スケジューラの失敗通知でも拾える）
  */
 class UpdateHolidaysCommand extends Command
 {
-    protected $signature = 'ja-holiday:update';
+    protected $signature = 'ja-holiday:update
+        {--force : 確認役が止めた変更を取り込む（今日より前の変更・データの崩れは取り込まない）}';
 
     protected $description = '内閣府の祝日 CSV を取得して保存する';
 
     public function handle(HolidayUpdater $updater): int
     {
         try {
-            $result = $updater->update();
+            $result = $updater->update((bool) $this->option('force'));
+        } catch (HolidayUpdateRejectedException $e) {
+            $this->error($e->getMessage());
+            foreach ($e->changes->lines() as $line) {
+                $this->line('  '.$line);
+            }
+            $this->line('  内容を確かめ、正しければ --force で取り込んでください。');
+
+            return self::FAILURE;
         } catch (HolidayDownloadException|InvalidHolidayDataException $e) {
             $this->error($e->getMessage());
 
             return self::FAILURE;
         }
 
-        $this->info("祝日を保存しました: {$result['count']}件（{$result['first_year']}〜{$result['last_year']}年）");
+        if ($result['status'] === HolidayUpdater::STATUS_UNCHANGED) {
+            $this->info("祝日データに変更はありません: {$result['count']}件（{$result['first_year']}〜{$result['last_year']}年）");
+        } else {
+            $this->info("祝日データを更新しました: {$result['count']}件（{$result['first_year']}〜{$result['last_year']}年）");
+            foreach ($result['changes']->lines() as $line) {
+                $this->line('  '.$line);
+            }
+            if ($result['review'] !== null) {
+                $this->line("  確認役: {$result['review']->reviewer}".($result['review']->fallback ? '（機械判定に戻した）' : '')." — {$result['review']->reason}");
+            }
+        }
         $this->line("  保存先: {$result['path']}");
 
         return self::SUCCESS;

@@ -1,0 +1,75 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Wttks\JaHoliday\Notifications;
+
+use Illuminate\Notifications\Messages\MailMessage;
+use Illuminate\Notifications\Notification;
+use Wttks\JaHoliday\Events\HolidaysUpdated;
+use Wttks\JaHoliday\Events\HolidayUpdateFailed;
+use Wttks\JaHoliday\Events\HolidayUpdateRejected;
+use Wttks\JaHoliday\Review\ReviewResult;
+
+/**
+ * 祝日データの更新結果のメール（取り込んだ・止めた・失敗した）
+ */
+final class HolidayUpdateNotification extends Notification
+{
+    public function __construct(
+        private readonly HolidaysUpdated|HolidayUpdateRejected|HolidayUpdateFailed $event,
+    ) {}
+
+    /**
+     * @return list<string>
+     */
+    public function via(object $notifiable): array
+    {
+        return ['mail'];
+    }
+
+    public function toMail(object $notifiable): MailMessage
+    {
+        $app = (string) config('app.name');
+        $mail = new MailMessage;
+
+        if ($this->event instanceof HolidayUpdateFailed) {
+            return $mail->error()
+                ->subject("[{$app}] 祝日データの更新に失敗しました")
+                ->line('内閣府の祝日 CSV の取得・保存に失敗しました。いまの祝日データはそのまま使われています。')
+                ->line('理由: '.$this->event->message)
+                ->line('翌年分が取り込めないままだと、その年の営業日を判定できません。');
+        }
+
+        if ($this->event instanceof HolidayUpdateRejected) {
+            $mail->error()
+                ->subject("[{$app}] 祝日データの変更を取り込みませんでした（確認が必要です）")
+                ->line('内閣府の祝日 CSV に変更がありましたが、確認役が取り込みを止めました。')
+                ->line('内容を確かめ、正しければ `php artisan ja-holiday:update --force` で取り込んでください。');
+        } else {
+            $mail->subject("[{$app}] 祝日データを更新しました")
+                ->line($this->event->forced
+                    ? '内閣府の祝日 CSV の変更を、--force で取り込みました。'
+                    : '内閣府の祝日 CSV の変更を取り込みました。');
+        }
+
+        $mail->line('変更:');
+        foreach ($this->event->changes->lines() as $line) {
+            $mail->line('・'.$line);
+        }
+
+        return $this->withReview($mail, $this->event->review);
+    }
+
+    private function withReview(MailMessage $mail, ReviewResult $review): MailMessage
+    {
+        $mail->line('確認役: '.$review->reviewer.($review->fallback ? '（本来の確認役が使えず機械判定）' : ''))
+            ->line('判断: '.($review->approved ? '取り込む' : '止める').' — '.$review->reason);
+
+        foreach ($review->evidence as $evidence) {
+            $mail->line('根拠: '.$evidence);
+        }
+
+        return $mail;
+    }
+}

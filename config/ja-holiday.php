@@ -10,9 +10,8 @@ return [
     'source_url' => 'https://www8.cao.go.jp/chosei/shukujitsu/syukujitsu.csv',
 
     /*
-     * ja-holiday:update で取得した CSV の保存先。
-     * ここに無いときはパッケージ同梱の CSV（resources/data/syukujitsu.csv）を使う。
-     * null なら storage/app/ja-holiday/syukujitsu.csv。
+     * ja-holiday:update で取得した CSV の保存先。null なら storage/app/ja-holiday/syukujitsu.csv。
+     * 保存済みと同梱（resources/data/syukujitsu.csv）のうち、最後の年が新しいほうを使う。
      */
     'storage_path' => null,
 
@@ -22,8 +21,33 @@ return [
     'timeout' => 30,
 
     /*
-     * 取得した CSV を正しいとみなす最低件数。
-     * 途中で切れたデータで祝日を消さないための下限（2027年分までで約1,070件）。
+     * データ全体の検証（取得時・読み込み時の両方）
+     * - min_rows: 全体の最低件数（2027年分までで 1,067件）
+     * - min_per_year: どの年にも必要な件数（1955年の 9件が最少）。年の抜け・途中切れを止める
+     * - max_years_ahead: 最後の年は「今年＋この年数」まで（誤記で未来の年まで範囲が延びるのを止める）
      */
     'min_rows' => 500,
+    'min_per_year' => 9,
+    'max_years_ahead' => 2,
+
+    /*
+     * 変更があったときの確認役（HolidayChangeReviewer を実装したクラス名）。
+     * null なら機械判定（RuleBasedReviewer）。確認役が例外を投げたときも機械判定に戻す。
+     */
+    'reviewer' => null,
+
+    /*
+     * 機械判定の基準: since_year 以降の年は min_per_year 件以上（実データの最少は 2000・2003・2004・2011年の 15件）
+     */
+    'rule' => [
+        'min_per_year' => 15,
+        'since_year' => 2000,
+    ],
+
+    /*
+     * 更新結果（取り込んだ・止めた・失敗した）の知らせ。宛先が空ならメールは送らない（イベントは常に出る）
+     */
+    'notify' => [
+        'mail' => array_values(array_filter(array_map('trim', explode(',', (string) env('JA_HOLIDAY_NOTIFY_MAIL', ''))))),
+    ],
 ];
