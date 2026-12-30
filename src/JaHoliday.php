@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Wttks\JaHoliday;
 
-use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use InvalidArgumentException;
 use Throwable;
+use Wttks\JaHoliday\Exceptions\HolidayDataUnreadableException;
 use Wttks\JaHoliday\Exceptions\HolidayOutOfRangeException;
 use Wttks\JaHoliday\Exceptions\InvalidHolidayDataException;
 
@@ -174,7 +174,12 @@ class JaHoliday
      */
     private function snapshot(): array
     {
-        $key = $this->fileKey($this->storagePath).'|'.$this->fileKey($this->bundledPath);
+        $storageKey = $this->fileKey($this->storagePath);
+        if ($storageKey === 'none') {
+            // 「無い」の読み込み結果を使い回す前に、権限で見えなくなっていないかを毎回確かめる（常駐プロセス向け）
+            $this->storageExists();
+        }
+        $key = $storageKey.'|'.$this->fileKey($this->bundledPath);
 
         if ($this->snapshot === null || $this->loadedKey !== $key) {
             $bundled = $this->load($this->bundledPath);
@@ -205,29 +210,36 @@ class JaHoliday
         try {
             $raw = file_get_contents($path);
         } catch (Throwable $e) {
-            throw new InvalidHolidayDataException("祝日 CSV を読めませんでした: {$path}", 0, $e);
+            throw new HolidayDataUnreadableException("祝日 CSV を読めませんでした: {$path}", 0, $e);
         }
 
         if ($raw === false) {
-            throw new InvalidHolidayDataException("祝日 CSV を読めませんでした: {$path}");
+            throw new HolidayDataUnreadableException("祝日 CSV を読めませんでした: {$path}");
         }
 
+        // 「最後の年が先すぎないか」は取得時だけ見る（ここで見ると、時間を戻したテストで全部例外になる）
         $holidays = $this->parser->parse($raw);
-        $this->validator->validate($holidays, CarbonImmutable::now(HolidayUpdater::TIMEZONE));
+        $this->validator->validate($holidays);
 
         return $holidays;
     }
 
     /**
-     * 保存済みがあるか。「無い」と「権限が無くて見えない」を区別し、見えないときは例外にする
-     * （黙って同梱に戻ると、保存済みで取り込んだ変更が判定に効かなくなる）
+     * 保存済みがあるか。「無い」と「あるが使えない（権限・フォルダ・リンク先が見えない）」を区別し、
+     * 使えないときは例外にする（黙って同梱に戻ると、保存済みで取り込んだ変更が判定に効かなくなる）
      *
-     * @throws InvalidHolidayDataException
+     * @throws HolidayDataUnreadableException
      */
     private function storageExists(): bool
     {
+        clearstatcache(true, $this->storagePath);
         if (is_file($this->storagePath)) {
             return true;
+        }
+
+        // 何かがある（フォルダ・リンク先が見えないリンク）のにファイルとして使えない
+        if (file_exists($this->storagePath) || is_link($this->storagePath)) {
+            throw new HolidayDataUnreadableException("祝日 CSV の保存先がファイルとして読めません: {$this->storagePath}");
         }
 
         // 一番近い「ある」ディレクトリまでさかのぼり、中を見られるか確かめる
@@ -236,7 +248,7 @@ class JaHoliday
             $dir = dirname($dir);
         }
         if (! is_executable($dir)) {
-            throw new InvalidHolidayDataException("祝日 CSV の保存先を確かめられません（権限がありません）: {$dir}");
+            throw new HolidayDataUnreadableException("祝日 CSV の保存先を確かめられません（権限がありません）: {$dir}");
         }
 
         return false;

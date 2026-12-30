@@ -208,6 +208,52 @@ class JaHolidayTest extends TestCase
         }
     }
 
+    public function test_無いと読んだ後に保存先が権限で見えなくなっても失敗する(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('root は権限に関係なく読めるため、一般ユーザー（www-data など）で実行して確かめる');
+        }
+        $this->assertFalse(JaHoliday::isHoliday('2027-07-20'));   // 保存済みなし＝同梱
+
+        $this->putStorage($this->csvOf($this->movedUmiNoHi()));
+        $dir = dirname($this->storageCsv);
+        chmod($dir, 0);
+
+        try {
+            $this->expectException(InvalidHolidayDataException::class);
+            JaHoliday::isHoliday('2027-07-20');
+        } finally {
+            chmod($dir, 0775);
+        }
+    }
+
+    public function test_保存先がディレクトリなら同梱に逃げず失敗する(): void
+    {
+        mkdir($this->storageCsv, 0775, true);
+
+        $this->expectException(InvalidHolidayDataException::class);
+        $this->expectExceptionMessage('ファイルとして読めません');
+        JaHoliday::isHoliday('2027-07-20');
+    }
+
+    public function test_保存先がリンク切れなら同梱に逃げず失敗する(): void
+    {
+        mkdir(dirname($this->storageCsv), 0775, true);
+        symlink(dirname($this->storageCsv).'/missing.csv', $this->storageCsv);
+
+        $this->expectException(InvalidHolidayDataException::class);
+        JaHoliday::isHoliday('2027-07-20');
+    }
+
+    public function test_過去へ時間を戻しても判定できる(): void
+    {
+        $this->putStorage($this->csvOf($this->withYear2028()));
+        CarbonImmutable::setTestNow('2020-06-01 10:00:00 Asia/Tokyo');
+
+        $this->assertTrue(JaHoliday::isHolidayOrFail('2020-01-01'));
+        $this->assertTrue(JaHoliday::isHolidayOrFail('2028-01-01'));
+    }
+
     public function test_保存先のディレクトリがまだ無ければ同梱を使う(): void
     {
         $this->assertDirectoryDoesNotExist(dirname($this->storageCsv));
