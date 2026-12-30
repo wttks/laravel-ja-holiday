@@ -87,6 +87,44 @@ class HolidayDataValidatorTest extends TestCase
         $this->assertInvalid($holidays, '2029年');
     }
 
+    public function test_毎年ある日が欠けたら失敗(): void
+    {
+        $holidays = $this->bundled();
+        unset($holidays['2027-11-23']);
+        $this->assertInvalid($holidays, '2027年に 11-23 がありません');
+
+        $holidays = $this->bundled();
+        unset($holidays['1990-01-01']);
+        $this->assertInvalid($holidays, '1990年に 01-01 がありません');
+    }
+
+    public function test_毎年ある日の確認は設定で外せる(): void
+    {
+        $holidays = $this->bundled();
+        unset($holidays['2027-11-23']);
+
+        (new HolidayDataValidator(500, 9, 2, []))->validate($holidays, $this->today());
+        $this->addToAssertionCount(1);
+    }
+
+    public function test_祝日法の施行年ちょうどは通り_その前の年は失敗(): void
+    {
+        // 1948年に 9件と毎年ある日を入れ、1949〜1954年も埋めて連続にする
+        $holidays = [];
+        for ($y = 1948; $y <= 1954; $y++) {
+            foreach (array_keys(array_filter($this->bundled(), static fn (string $d): bool => str_starts_with($d, '1955-'), ARRAY_FILTER_USE_KEY)) as $d) {
+                $holidays[$y.substr($d, 4)] = '祝日';
+            }
+        }
+        $holidays += $this->bundled();
+        ksort($holidays);
+
+        (new HolidayDataValidator)->validate($holidays, $this->today());
+        $this->addToAssertionCount(1);
+
+        $this->assertInvalid(['1947-01-01' => '元日'] + $holidays, '最初の年');
+    }
+
     public function test_祝日法より前の年は失敗(): void
     {
         $holidays = ['1947-01-01' => '元日'] + $this->bundled();

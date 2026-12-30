@@ -13,16 +13,22 @@ use Wttks\JaHoliday\Exceptions\InvalidHolidayDataException;
  * - 件数が min_rows 以上
  * - 最初の年〜最後の年のどの年にも min_per_year 件以上ある（年が丸ごと抜けた・誤記で範囲が飛んだを止める）
  * - 最後の年が「今年＋max_years_ahead」以内（2097年などの誤記を止める）
+ * - どの年にも required_dates（既定 元日 01-01・勤労感謝の日 11-23）がある
+ *   （どちらも祝日法で日付が決まっている。11/23 は毎年いちばん最後の祝日なので、末尾が切れるとまずここで止まる）
  */
 final class HolidayDataValidator
 {
     /** 祝日法の施行年。これより前の年は誤記とみなす */
     private const FIRST_POSSIBLE_YEAR = 1948;
 
+    /**
+     * @param  list<string>  $requiredDates  毎年必ずある月日（'MM-DD'）
+     */
     public function __construct(
         private readonly int $minRows = 500,
         private readonly int $minPerYear = 9,
         private readonly int $maxYearsAhead = 2,
+        private readonly array $requiredDates = ['01-01', '11-23'],
     ) {}
 
     /**
@@ -61,6 +67,14 @@ final class HolidayDataValidator
                 throw new InvalidHolidayDataException(
                     "祝日データの {$year}年が {$count}件しかありません（最低 {$this->minPerYear}件）。年が抜けたか途中で切れた可能性があります。"
                 );
+            }
+
+            foreach ($this->requiredDates as $monthDay) {
+                if (! isset($holidays[sprintf('%04d-%s', $year, $monthDay)])) {
+                    throw new InvalidHolidayDataException(
+                        "祝日データの {$year}年に {$monthDay} がありません（毎年ある祝日）。途中で切れた可能性があります。"
+                    );
+                }
             }
         }
     }

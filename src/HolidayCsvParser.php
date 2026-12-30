@@ -38,7 +38,9 @@ final class HolidayCsvParser
         }
 
         $header = array_shift($rows);
-        if (! is_array($header) || array_map('trim', array_slice($header, 0, 2)) !== self::HEADER) {
+        if (! is_array($header)
+            || array_map('trim', array_slice($header, 0, 2)) !== self::HEADER
+            || array_filter(array_slice($header, 2), static fn ($v): bool => trim((string) $v) !== '') !== []) {
             throw new InvalidHolidayDataException('祝日 CSV の見出しが想定と違います（取得元の形式が変わった可能性があります）。');
         }
 
