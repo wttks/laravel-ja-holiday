@@ -29,13 +29,15 @@ use Wttks\JaHoliday\Review\RuleBasedReviewer;
  *
  * 1. ロックを取る（取得から保存まで。同時に走った更新で古いデータに巻き戻さない）
  * 2. 取得（HTTP 200 だけ）。--force=識別子 のときは取得せず、確認役が止めたときに取っておいた保留データを使う
- *    （識別子＝保留データの中身のハッシュ。止めたときの出力・メールに載せ、人が確かめたものと一致するときだけ入れる）
+ *    （識別子＝保留データの中身のハッシュ。止めたときの出力・メールに載せる。記録と照らして、人が確かめた差分と同じときだけ入れる）
  * 3. 読み込み → データ全体の検証（HolidayDataValidator）→ 同梱より古いなら保存しない（使われないため）
  * 4. いまのデータと比べる。いまのデータの年の範囲で今日より前の日付が変わっていたら壊れたデータとして止める
- * 5. 変更が無ければ保存だけ。変更があれば確認役に渡す。止められたら保留データとして取っておく
- * 6. 確認役が終わった時点で日付が変わっていたら、過去の変更をもう一度確かめる
- *    settle_days を設定していれば、認めた変更をすぐ保存せず「反映待ち」にし、同じ中身のまま日数が過ぎたら保存する
- *    （中身が変われば数え直し・変更が無くなれば捨てる・反映する日より前の日付の変更を含むなら待たない・--force は待たない）
+ * 5. 変更が無ければ保存だけ。変更があれば確認役に渡す（止めている間は毎回聞き直す）
+ * 6. settle_days を設定していれば、同じ中身が続いた日数（年末年始を除く）で決める
+ *    - 確認役が認めた変更: 日数が過ぎるまで「反映待ち」。過ぎたら反映
+ *    - 確認役が止めた変更: 毎回知らせる。内閣府のデータが同じまま日数が過ぎたら反映する（内閣府が直さなかった＝正しいとみなす）
+ *    - 待つ間に日付が来る変更を含むなら、認めた変更はすぐ反映し、止めた変更は自動では反映しない（人が判断する）
+ *    - 中身が変われば数え直し・変更が無くなれば捨てる・保存済みが壊れていれば認めた変更は待たない・--force は待たない
  * 7. 一時ファイルに書いてから差し替える。メール・イベントはロックを外してから出し、受け手やログの失敗は結果を変えない
  *
  * 「今日」は日本時間（日本の祝日の更新なので、アプリのタイムゾーンに左右されない）。
@@ -54,6 +56,7 @@ class HolidayUpdater
 
     /**
      * @param  Closure(): HolidayChangeReviewer  $reviewer  確認役（変更があるときだけ作る。作れなければ機械判定に戻す）
+     * @param  list<string>  $excludedDays  待つ日数に数えない月日（'MM-DD'・既定は年末年始 12/29〜1/3）
      */
     public function __construct(
         private readonly JaHoliday $holidays,
@@ -66,10 +69,11 @@ class HolidayUpdater
         private readonly string $sourceUrl,
         private readonly int $timeout,
         private readonly int $settleDays = 0,
+        private readonly array $excludedDays = ['12-29', '12-30', '12-31', '01-01', '01-02', '01-03'],
     ) {}
 
     /**
-     * 反映待ちの記録の置き場所（中身のハッシュ・見つけた日・確認役の判断）
+     * 見つけた変更の記録の置き場所（中身と比べた元のハッシュ・見つけた日・確認役の判断・保留データの識別子）
      */
     public function stagedPath(): string
     {
@@ -93,10 +97,28 @@ class HolidayUpdater
     }
 
     /**
+     * 見つけた日から、待つ日数（年末年始など数えない日を除く）を数えた日
+     */
+    public function applyOn(string $since): string
+    {
+        $date = CarbonImmutable::parse($since, self::TIMEZONE);
+        $counted = 0;
+        // 数えない日の設定が一年中でも止まらないように上限を設ける
+        for ($i = 0; $counted < $this->settleDays && $i < $this->settleDays + 400; $i++) {
+            $date = $date->addDay();
+            if (! in_array($date->format('m-d'), $this->excludedDays, true)) {
+                $counted++;
+            }
+        }
+
+        return $date->format('Y-m-d');
+    }
+
+    /**
      * @param  string|null  $forcePendingId  確認役が止めた保留データを、確認役を通さずに取り込む（その識別子）
      * @return array{status: string, count: int, first_year: int, last_year: int, path: string, changes: HolidayChangeSet, review: ReviewResult|null, apply_on: string|null, note: string}
      *
-     * @throws HolidayDownloadException 取得・保存に失敗した（保留データが無い・識別子が違うときも）
+     * @throws HolidayDownloadException 取得・保存に失敗した（保留データが無い・識別子や記録が合わないときも）
      * @throws InvalidHolidayDataException 取得した CSV の中身がおかしい
      * @throws HolidayUpdateRejectedException 確認役が変更を認めなかった
      */
@@ -107,10 +129,8 @@ class HolidayUpdater
             $this->ensureDirectory(dirname($path));
             $result = $this->withLock($path.'.lock', fn (): array => $this->run($path, $forcePendingId));
         } catch (HolidayUpdateRejectedException $e) {
-            // 前回と同じ中身を同じ理由で止めたときは知らせ直さない（毎日同じメールを出さない）
-            if (! $e->repeated) {
-                $this->notify(new HolidayUpdateRejected($e->changes, $e->review, $e->pendingId));
-            }
+            // 止めている間は毎回知らせる（メールが一度届かなくても翌日また届く）
+            $this->notify(new HolidayUpdateRejected($e->changes, $e->review, $e->pendingId, $e->autoApplyOn));
             throw $e;
         } catch (HolidayDownloadException|InvalidHolidayDataException $e) {
             $this->notify(new HolidayUpdateFailed($e->getMessage(), $e));
@@ -130,75 +150,88 @@ class HolidayUpdater
         if ($result['staged_cancelled']) {
             $this->notify(new HolidayUpdateStagedCancelled);
         }
-        unset($result['newly_staged'], $result['staged_cancelled'], $result['repeated']);
+        unset($result['newly_staged'], $result['staged_cancelled']);
 
         return $result;
     }
 
     /**
-     * @return array{status: string, count: int, first_year: int, last_year: int, path: string, changes: HolidayChangeSet, review: ReviewResult|null, apply_on: string|null, note: string, newly_staged: bool, staged_cancelled: bool, repeated: bool}
+     * @return array{status: string, count: int, first_year: int, last_year: int, path: string, changes: HolidayChangeSet, review: ReviewResult|null, apply_on: string|null, note: string, newly_staged: bool, staged_cancelled: bool}
      */
     private function run(string $path, ?string $forcePendingId): array
     {
         $force = $forcePendingId !== null;
         $raw = $force ? $this->readPending($forcePendingId) : $this->download();
-        $settle = ! $force && $this->settleDays > 0;
 
         try {
-            // 取得の後に「今日」を決める（取得中に日付が変わっても古い今日で比べない）
-            $today = CarbonImmutable::now(self::TIMEZONE);
-            $next = $this->parser->parse($raw);
-            $this->validator->validate($next, $today);
-
-            $nextLastYear = (int) substr((string) array_key_last($next), 0, 4);
-            $bundledLastYear = (int) substr((string) array_key_last($this->holidays->bundled()), 0, 4);
-            if ($nextLastYear < $bundledLastYear) {
-                throw new InvalidHolidayDataException(
-                    "取得したデータは {$nextLastYear}年までで、同梱のデータ（{$bundledLastYear}年まで）より古いため保存しません（保存しても使われません）。"
-                );
-            }
-
-            // ロックの中で、いまのデータを読み直して比べる
-            $this->holidays->flush();
-            [$current, $storedBroken] = $this->baseline();
-            $changes = new HolidayChangeSet($current, $next, $today->format('Y-m-d'));
-
-            // 反映待ちと同じ中身なら、見つけた日（その日はまだ未来だった）で過去の変更を確かめる
-            // （反映日の取得が失敗して1日ずれても、認めた変更が「過去の変更」で入らなくなるのを防ぐ）
-            $staged = $settle && ! $changes->isEmpty()
-                ? $this->readDecision($this->stagedPath(), $next, $current, $changes->today, true)
-                : null;
-            $this->assertNoPastChanges($staged === null ? $changes : new HolidayChangeSet($current, $next, $staged['since']));
+            return $this->decide($path, $raw, $force);
         } catch (HolidayDataUnreadableException $e) {
             throw $e;
         } catch (InvalidHolidayDataException $e) {
-            // 反映待ちと違う中身が届いた（内閣府が変えた）ので、前の反映待ちは使わない
+            // 記録と違う中身が届いた（内閣府が変えた）ので、前の記録は使わない（数え直す）
             if (! $force) {
                 $this->discard($this->stagedPath());
             }
             throw $e;
+        }
+    }
+
+    /**
+     * @return array{status: string, count: int, first_year: int, last_year: int, path: string, changes: HolidayChangeSet, review: ReviewResult|null, apply_on: string|null, note: string, newly_staged: bool, staged_cancelled: bool}
+     */
+    private function decide(string $path, string $raw, bool $force): array
+    {
+        // 取得の後に「今日」を決める（取得中に日付が変わっても古い今日で比べない）
+        $today = CarbonImmutable::now(self::TIMEZONE);
+        $next = $this->parser->parse($raw);
+        $this->validator->validate($next, $today);
+
+        $nextLastYear = (int) substr((string) array_key_last($next), 0, 4);
+        $bundledLastYear = (int) substr((string) array_key_last($this->holidays->bundled()), 0, 4);
+        if ($nextLastYear < $bundledLastYear) {
+            throw new InvalidHolidayDataException(
+                "取得したデータは {$nextLastYear}年までで、同梱のデータ（{$bundledLastYear}年まで）より古いため保存しません（保存しても使われません）。"
+            );
+        }
+
+        // ロックの中で、いまのデータを読み直して比べる
+        $this->holidays->flush();
+        [$current, $storedBroken] = $this->baseline();
+        $changes = new HolidayChangeSet($current, $next, $today->format('Y-m-d'));
+        $record = $changes->isEmpty() ? null : $this->readRecord($next, $current, $changes->today);
+
+        if ($force) {
+            $this->assertNoPastChanges($changes);
+            // 人が確かめた差分（止めたときの記録）と同じときだけ入れる。保留のあとに、いまのデータ（手で置いた等）や
+            // 保留データが変わっていたら、確かめていない変更が混ざるので入れない
+            if (! $changes->isEmpty() && ($record === null || $record['pending_id'] !== self::pendingId($raw))) {
+                throw new HolidayDownloadException('保留したあとに、いまの祝日データか保留データが変わっています。--force では取り込みません。通常の更新で表示される差分と識別子で確かめ直してください。');
+            }
+        } else {
+            // 記録と同じ中身なら、見つけた日（その日はまだ未来だった）で過去の変更を確かめる
+            // （待つ間に日付を過ぎても、認めた変更が「過去の変更」で入らなくなるのを防ぐ）
+            $this->assertNoPastChanges($record === null ? $changes : new HolidayChangeSet($current, $next, $record['since']));
         }
 
         $review = null;
         $applyOn = null;
         $note = '';
         $newlyStaged = false;
-        if (! $changes->isEmpty()) {
-            $since = $staged['since'] ?? $changes->today;
+        $waited = $this->settleDays.'日'.($this->excludedDays !== [] ? '（年末年始を除く）' : '');
+        if (! $changes->isEmpty() && $force) {
+            $review = ReviewResult::approve('--force で保留データを取り込み（人が確認済み）', 'force');
+        } elseif (! $changes->isEmpty()) {
+            $since = $record['since'] ?? $changes->today;
+            $applyOn = $this->settleDays > 0 ? $this->applyOn($since) : null;
+            // 待つ間（反映する日の当日も含む）に日付が来る変更を含むか
+            $urgent = $applyOn !== null && (string) $changes->firstDate() <= $applyOn;
 
-            if ($staged !== null && ! $staged['review']->fallback) {
-                // 同じ中身を反映待ちにしてあれば、そのときの判断を使う（確認役を毎日呼ばない）
-                $review = $staged['review'];
+            if ($record !== null && $record['review']->approved && ! $record['review']->fallback) {
+                // 認めた判断を記録してあれば使う（確認役を毎日呼ばない）
+                $review = $record['review'];
             } else {
-                // 機械判定に戻した判断で反映待ちにしていたなら、本来の確認役にもう一度聞く
-                $review = $force
-                    ? ReviewResult::approve('--force で保留データを取り込み（人が確認済み）', 'force')
-                    : $this->reviewOrRepeat($changes, $next, $current, $raw);
-
-                if (! $review->approved) {
-                    throw $this->reject($changes, $review, $next, $current, $raw);
-                }
-                $newlyStaged = $staged === null;
+                // 止めている・機械判定に戻した判断なら、毎回確認役に聞き直す
+                $review = $this->review($changes);
                 $this->log('info', '[ja-holiday] 祝日データの変更', [
                     'changes' => $changes->lines(),
                     'approved' => $review->approved,
@@ -210,33 +243,37 @@ class HolidayUpdater
 
                 // 確認役の間に日付が変わっていたら、過去になった変更が無いかもう一度確かめる
                 $now = CarbonImmutable::now(self::TIMEZONE)->format('Y-m-d');
-                if ($staged === null && $now !== $changes->today) {
+                if ($record === null && $now !== $changes->today) {
                     $this->assertNoPastChanges(new HolidayChangeSet($current, $next, $now));
                 }
             }
 
-            if ($settle) {
-                $now = CarbonImmutable::now(self::TIMEZONE)->format('Y-m-d');
-                $applyOn = CarbonImmutable::parse($since, self::TIMEZONE)->addDays($this->settleDays)->format('Y-m-d');
-                // 反映する日（当日も含む）までの日付の変更を含むなら待たない（待つとその日の判定が古いまま過ぎる）
-                $urgent = (string) $changes->firstDate() <= $applyOn;
+            $now = CarbonImmutable::now(self::TIMEZONE)->format('Y-m-d');
+            $due = $applyOn !== null && $now >= $applyOn;
 
-                if ($storedBroken) {
+            if ($review->approved) {
+                if ($applyOn === null) {
+                    // 待たない設定
+                } elseif ($storedBroken) {
                     // 保存済みが壊れている（判定が例外になっている）ので、待たずに直す
                     $note = '保存済みの祝日データが壊れていたため、待たずに反映しました。';
-                } elseif ($now < $applyOn && ! $urgent) {
-                    if ($newlyStaged || $staged === null || $staged['review'] != $review) {
-                        $this->writeDecision($this->stagedPath(), $next, $current, $since, $review);
-                    }
+                } elseif ($urgent && ! $due) {
+                    $note = "反映する日（{$applyOn}）までの日付の変更を含むため、待たずに反映しました。";
+                } elseif ($due) {
+                    $note = "{$since} に見つけた変更を、{$waited}待って反映しました。";
+                } else {
+                    $newlyStaged = $record === null || ! $record['review']->approved;
+                    $this->writeRecord($next, $current, $since, $review, null);
                     // 認めた新しい取得があるので、前に止めた保留データは要らない（古い識別子の --force を通さない）
-                    $this->discardPending();
+                    $this->discard($this->pendingPath());
 
                     return $this->result(self::STATUS_STAGED, $next, $path, $changes, $review, $applyOn, '', $newlyStaged);
-                } else {
-                    $note = $now < $applyOn
-                        ? "反映する日（{$applyOn}）までの日付の変更を含むため、待たずに反映しました。"
-                        : "{$since} に見つけた変更を、{$this->settleDays}日待って反映しました。";
                 }
+            } elseif ($due && ! $urgent) {
+                // 確認役は止めたが、内閣府が日数のあいだ直さなかった＝正しいとみなして反映する
+                $note = "確認役は止めましたが、内閣府のデータが {$since} から{$waited}変わらなかったため反映しました。";
+            } else {
+                throw $this->reject($changes, $review, $next, $current, $raw, $record, $since, $urgent ? null : $applyOn);
             }
         }
 
@@ -246,10 +283,12 @@ class HolidayUpdater
             $this->holidays->flush();
         }
 
-        // 取り込めた（変更なしも含む）なら古い保留データ・反映待ちは要らない。消せなくても保存は済んでいるので失敗にしない
-        // （残った保留データは識別子が違えば --force で入らない。反映待ちは中身が違えば使わない）
-        $stagedCancelled = $changes->isEmpty() && ! $force && is_file($this->stagedPath());
-        $this->discardPending();
+        // 変更が無くなった：記録していた変更は内閣府が元に戻した（すでに同じデータを手で置いた場合は知らせない）
+        $stagedCancelled = $changes->isEmpty() && ! $force && $this->recordHash() !== null && $this->recordHash() !== self::dataHash($next);
+
+        // 取り込めた（変更なしも含む）なら古い保留データ・記録は要らない。消せなくても保存は済んでいるので失敗にしない
+        // （残った保留データは記録と合わなければ --force で入らない。記録は中身が違えば使わない）
+        $this->discard($this->pendingPath());
         $this->discard($this->stagedPath());
 
         $result = $this->result($changes->isEmpty() ? self::STATUS_UNCHANGED : self::STATUS_UPDATED, $next, $path, $changes, $review, $applyOn, $note);
@@ -259,48 +298,46 @@ class HolidayUpdater
     }
 
     /**
-     * 確認役に渡す。同じ中身・同じ比べる元で前回止めていたら、確認役を呼ばずにその判断を使う（毎日の AI 呼び出しを避ける）
-     *
-     * @param  array<string, string>  $next
-     * @param  array<string, string>  $current
-     */
-    private function reviewOrRepeat(HolidayChangeSet $changes, array $next, array $current, string $raw): ReviewResult
-    {
-        $previous = is_file($this->pendingPath())
-            ? $this->readDecision($this->pendingMetaPath(), $next, $current, $changes->today, false)
-            : null;
-
-        return $previous['review'] ?? $this->review($changes);
-    }
-
-    /**
      * 止めたデータを保留データとして取っておく（人が確かめたら --force=識別子 で取り込む）。
-     * 前の反映待ちは、より新しい取得に置き換わったので捨てる
+     * 先に記録を書き換える（保留データの保存に失敗しても、前の「反映待ち」が残らないように）。
+     * 同じ中身の保留データが記録どおりにあれば書き直さない（識別子を変えない）
      *
      * @param  array<string, string>  $next
      * @param  array<string, string>  $current
+     * @param  array{since: string, review: ReviewResult, pending_id: string|null}|null  $record
      */
-    private function reject(HolidayChangeSet $changes, ReviewResult $review, array $next, array $current, string $raw): HolidayUpdateRejectedException
+    private function reject(HolidayChangeSet $changes, ReviewResult $review, array $next, array $current, string $raw, ?array $record, string $since, ?string $autoApplyOn): HolidayUpdateRejectedException
     {
-        $repeated = is_file($this->pendingPath())
-            && $this->readDecision($this->pendingMetaPath(), $next, $current, $changes->today, false) !== null;
-
-        if ($repeated) {
-            // 前回と同じ中身：保留データはそのまま（識別子を変えない）
-            $pendingRaw = (string) @file_get_contents($this->pendingPath());
-        } else {
-            $this->write($this->pendingPath(), $raw);
-            $this->writeDecision($this->pendingMetaPath(), $next, $current, $changes->today, $review);
-            $pendingRaw = $raw;
+        $kept = $record['pending_id'] ?? null;
+        if ($kept !== null && $this->pendingFileId() !== $kept) {
+            $kept = null;
         }
-        $this->discard($this->stagedPath());
+        $pendingId = $kept ?? self::pendingId($raw);
 
-        return new HolidayUpdateRejectedException($changes, $review, self::pendingId($pendingRaw), $repeated);
+        $this->writeRecord($next, $current, $since, $review, $pendingId);
+        if ($kept === null) {
+            $this->write($this->pendingPath(), $raw);
+        }
+
+        return new HolidayUpdateRejectedException($changes, $review, $pendingId, $autoApplyOn);
+    }
+
+    /**
+     * いまある保留データの識別子（無い・読めないなら null）
+     */
+    private function pendingFileId(): ?string
+    {
+        if (! is_file($this->pendingPath())) {
+            return null;
+        }
+        $raw = @file_get_contents($this->pendingPath());
+
+        return $raw === false ? null : self::pendingId($raw);
     }
 
     /**
      * @param  array<string, string>  $next
-     * @return array{status: string, count: int, first_year: int, last_year: int, path: string, changes: HolidayChangeSet, review: ReviewResult|null, apply_on: string|null, note: string, newly_staged: bool, staged_cancelled: bool, repeated: bool}
+     * @return array{status: string, count: int, first_year: int, last_year: int, path: string, changes: HolidayChangeSet, review: ReviewResult|null, apply_on: string|null, note: string, newly_staged: bool, staged_cancelled: bool}
      */
     private function result(string $status, array $next, string $path, HolidayChangeSet $changes, ?ReviewResult $review, ?string $applyOn, string $note, bool $newlyStaged = false): array
     {
@@ -316,22 +353,7 @@ class HolidayUpdater
             'note' => $note,
             'newly_staged' => $newlyStaged,
             'staged_cancelled' => false,
-            'repeated' => false,
         ];
-    }
-
-    /**
-     * 止めた判断の記録の置き場所（同じ中身なら確認役を呼び直さないため）
-     */
-    public function pendingMetaPath(): string
-    {
-        return $this->pendingPath().'.json';
-    }
-
-    private function discardPending(): void
-    {
-        $this->discard($this->pendingPath());
-        $this->discard($this->pendingMetaPath());
     }
 
     private function discard(string $path): void
@@ -352,15 +374,29 @@ class HolidayUpdater
     }
 
     /**
-     * 判断の記録（反映待ち・止めた判断）を読む。中身が今回の取得と違う・比べた元のデータが変わった・
-     * 記録が壊れている（見つけた日が実在しない・今日より後 等）ときは null（確認役に渡し直す）
+     * 記録にある中身のハッシュ（記録が無い・読めないなら null）
+     */
+    private function recordHash(): ?string
+    {
+        if (! is_file($this->stagedPath())) {
+            return null;
+        }
+        $data = json_decode((string) @file_get_contents($this->stagedPath()), true);
+
+        return is_array($data) && is_string($data['sha256'] ?? null) ? $data['sha256'] : null;
+    }
+
+    /**
+     * 見つけた変更の記録を読む。中身が今回の取得と違う・比べた元のデータが変わった・
+     * 記録が壊れている（見つけた日が実在しない・今日より後 等）ときは null（確認役に渡し直し、数え直す）
      *
      * @param  array<string, string>  $next
      * @param  array<string, string>  $current
-     * @return array{since: string, review: ReviewResult}|null
+     * @return array{since: string, review: ReviewResult, pending_id: string|null}|null
      */
-    private function readDecision(string $path, array $next, array $current, string $today, bool $approved): ?array
+    private function readRecord(array $next, array $current, string $today): ?array
     {
+        $path = $this->stagedPath();
         if (! is_file($path)) {
             return null;
         }
@@ -368,15 +404,19 @@ class HolidayUpdater
         $data = json_decode((string) @file_get_contents($path), true);
         $review = is_array($data) ? ($data['review'] ?? null) : null;
         $since = is_array($data) ? ($data['since'] ?? null) : null;
+        $pendingId = is_array($data) ? ($data['pending_id'] ?? null) : null;
         $valid = is_array($data) && is_array($review)
             && is_string($data['sha256'] ?? null) && is_string($data['base'] ?? null)
             && is_string($since) && preg_match('/\A(\d{4})-(\d{2})-(\d{2})\z/', $since, $m) === 1
             && checkdate((int) $m[2], (int) $m[3], (int) $m[1]) && $since <= $today
-            && ($review['approved'] ?? null) === $approved
+            && is_bool($review['approved'] ?? null)
             && is_string($review['reason'] ?? null) && is_string($review['reviewer'] ?? null)
-            && is_array($review['evidence'] ?? null) && is_bool($review['fallback'] ?? null);
+            && is_array($review['evidence'] ?? null) && is_bool($review['fallback'] ?? null)
+            && ($pendingId === null || (is_string($pendingId) && preg_match('/\A[0-9a-f]{8}\z/', $pendingId) === 1))
+            // 認めた判断に保留データは無い・止めた判断には必ずある
+            && ($review['approved'] === ($pendingId === null));
         if (! $valid) {
-            $this->log('warning', '[ja-holiday] 判断の記録が読めないため、確認役に渡し直します', ['path' => $path]);
+            $this->log('warning', '[ja-holiday] 変更の記録が読めないため、確認役に渡し直します', ['path' => $path]);
 
             return null;
         }
@@ -387,7 +427,8 @@ class HolidayUpdater
 
         return [
             'since' => $since,
-            'review' => new ReviewResult($approved, $review['reason'], $review['reviewer'], $review['evidence'], $review['fallback']),
+            'review' => new ReviewResult($review['approved'], $review['reason'], $review['reviewer'], $review['evidence'], $review['fallback']),
+            'pending_id' => $pendingId,
         ];
     }
 
@@ -395,12 +436,13 @@ class HolidayUpdater
      * @param  array<string, string>  $next
      * @param  array<string, string>  $current
      */
-    private function writeDecision(string $path, array $next, array $current, string $since, ReviewResult $review): void
+    private function writeRecord(array $next, array $current, string $since, ReviewResult $review, ?string $pendingId): void
     {
-        $this->write($path, (string) json_encode([
+        $this->write($this->stagedPath(), (string) json_encode([
             'sha256' => self::dataHash($next),
             'base' => self::dataHash($current),
             'since' => $since,
+            'pending_id' => $pendingId,
             'review' => [
                 'approved' => $review->approved,
                 'reason' => $review->reason,
