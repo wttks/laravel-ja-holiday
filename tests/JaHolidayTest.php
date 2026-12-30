@@ -245,6 +245,36 @@ class JaHolidayTest extends TestCase
         JaHoliday::isHoliday('2027-07-20');
     }
 
+    public function test_保存先のフォルダがリンク切れなら同梱に逃げず失敗する(): void
+    {
+        $dir = dirname($this->storageCsv);
+        symlink($dir.'-missing', $dir);
+
+        try {
+            JaHoliday::isHoliday('2027-07-20');
+            $this->fail('例外になるはず');
+        } catch (InvalidHolidayDataException $e) {
+            $this->assertStringContainsString('保存先のフォルダが見えません', $e->getMessage());
+        } finally {
+            unlink($dir);
+        }
+    }
+
+    public function test_保存先のフォルダの場所がファイルなら同梱に逃げず失敗する(): void
+    {
+        $dir = dirname($this->storageCsv);
+        file_put_contents($dir, 'not a directory');
+
+        try {
+            JaHoliday::isHoliday('2027-07-20');
+            $this->fail('例外になるはず');
+        } catch (InvalidHolidayDataException $e) {
+            $this->assertStringContainsString('保存先のフォルダが見えません', $e->getMessage());
+        } finally {
+            unlink($dir);
+        }
+    }
+
     public function test_過去へ時間を戻しても判定できる(): void
     {
         $this->putStorage($this->csvOf($this->withYear2028()));

@@ -667,8 +667,9 @@ class SettleDaysTest extends TestCase
         $this->artisan('ja-holiday:update')->expectsOutputToContain('自動では反映しません')->assertExitCode(1);
         Event::assertDispatched(HolidayUpdateRejected::class, fn (HolidayUpdateRejected $e): bool => $e->autoApplyOn === null);
 
+        // 日付を過ぎたら、過去の変更として止める（--force と同じ）
         $this->at('2027-01-06');
-        $this->artisan('ja-holiday:update')->expectsOutputToContain('自動では反映しません')->assertExitCode(1);
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('今日より前の祝日が変わっています')->assertExitCode(1);
         $this->assertFalse(JaHoliday::isHolidayOrFail('2027-01-05'));
     }
 
@@ -930,7 +931,7 @@ class SettleDaysTest extends TestCase
 
     public function test_いまのデータが読めない間に別の中身が届いたら_古い記録で数えない(): void
     {
-        if (posix_getuid() === 0) {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
             $this->markTestSkipped('root は権限に関係なく読めてしまう');
         }
         $b = $this->withYear2028();
@@ -1032,7 +1033,7 @@ class SettleDaysTest extends TestCase
         $this->assertFalse(JaHoliday::isCovered('2028-01-01'));
     }
 
-    public function test_止めた変更は_反映が遅れて日付を過ぎたら自動では入れない(): void
+    public function test_止めた変更は_反映が遅れて日付を過ぎたら過去の変更として止める(): void
     {
         $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::reject('根拠が無い', 'AI')));
         $h = $this->bundled() + ['2027-01-08' => '臨時の休日'];
@@ -1042,7 +1043,13 @@ class SettleDaysTest extends TestCase
 
         // 反映日（1/6）を過ぎ、変更の日付（1/8）も過ぎてから更新が動いた
         $this->at('2027-01-09');
-        $this->artisan('ja-holiday:update')->expectsOutputToContain('自動では反映しません')->assertExitCode(1);
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('今日より前の祝日が変わっています（2027-01-08）')->assertExitCode(1);
+        $this->assertFalse(JaHoliday::isHolidayOrFail('2027-01-08'));
+
+        // 確認役が認めに変わっても入れない
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::approve('改正を確認', 'AI')));
+        $this->at('2027-01-10');
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('今日より前の祝日が変わっています')->assertExitCode(1);
         $this->assertFalse(JaHoliday::isHolidayOrFail('2027-01-08'));
     }
 
@@ -1092,6 +1099,295 @@ class SettleDaysTest extends TestCase
 
         $this->at('2027-01-07');
         $this->artisan('ja-holiday:update')->expectsOutputToContain('7日（数えない日を除く）待って反映しました')->assertExitCode(0);
+    }
+
+    public function test_保存済みが壊れていても_確認役の間に直されたデータは上書きしない(): void
+    {
+        $this->putStorage('broken');
+        $h = $this->bundled() + ['2027-01-07' => '臨時の休日'];
+        ksort($h);
+        $manual = $this->csvOf($h);
+        $path = $this->storageCsv;
+        $this->app->instance(FakeReviewer::class, new class($path, $manual) implements HolidayChangeReviewer
+        {
+            public function __construct(private readonly string $path, private readonly string $manual) {}
+
+            public function review(HolidayChangeSet $changes): ReviewResult
+            {
+                file_put_contents($this->path, $this->manual);   // 確認役の間に人が直した
+
+                return ReviewResult::approve('改正を確認', 'AI');
+            }
+        });
+        $this->fakeResponse($this->csvOf($this->withYear2028()));
+
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('更新の途中で、保存済みの祝日データが変わりました')->assertExitCode(1);
+        JaHoliday::flush();
+        $this->assertTrue(JaHoliday::isHolidayOrFail('2027-01-07'));
+    }
+
+    public function test_止めた変更は_日付を過ぎてから確認役が認めても入れない(): void
+    {
+        $h = $this->bundled();
+        unset($h['2027-01-11']);
+        $this->fakeResponse($this->csvOf($h));
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::reject('根拠が無い', 'AI')));
+        $this->at('2027-01-10');
+        $this->artisan('ja-holiday:update')->assertExitCode(1);
+
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::approve('改正を確認', 'AI')));
+        $this->at('2027-01-12');
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('今日より前の祝日が変わっています（2027-01-11）')->assertExitCode(1);
+        $this->assertTrue(JaHoliday::isHolidayOrFail('2027-01-11'));
+    }
+
+    public function test_止めた変更は_日付を過ぎてから機械判定に戻っても入れない(): void
+    {
+        $h = $this->bundled();
+        $name = $h['2027-01-11'];
+        unset($h['2027-01-11']);
+        $h['2027-01-12'] = $name;
+        ksort($h);
+        $this->fakeResponse($this->csvOf($h));
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::reject('根拠が無い', 'AI')));
+        $this->at('2027-01-05');
+        $this->artisan('ja-holiday:update')->assertExitCode(1);
+
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(null));   // AI が使えず、機械判定は移動を認める
+        $this->at('2027-01-12');
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('今日より前の祝日が変わっています')->assertExitCode(1);
+        $this->assertTrue(JaHoliday::isHolidayOrFail('2027-01-11'));
+    }
+
+    public function test_日数0で止めた記録があっても_確認役の間に日付が変わったら過去の変更を確かめる(): void
+    {
+        config(['ja-holiday.settle_days' => 0]);
+        $h = $this->bundled();
+        $name = $h['2027-07-19'];
+        unset($h['2027-07-19']);
+        $h['2027-07-20'] = $name;
+        ksort($h);
+        $this->fakeResponse($this->csvOf($h));
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::reject('根拠が無い', 'AI')));
+        $this->at('2027-07-19');
+        $this->artisan('ja-holiday:update')->assertExitCode(1);
+
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::approve('改正を確認', 'AI'), '2027-07-20 00:01:00 Asia/Tokyo'));
+        CarbonImmutable::setTestNow('2027-07-19 23:59:59 Asia/Tokyo');
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('今日より前の祝日が変わっています')->assertExitCode(1);
+        $this->assertTrue(JaHoliday::isHolidayOrFail('2027-07-19'));
+    }
+
+    public function test_止めた記録がある回に確認役が日付をまたいでも_過去の変更を確かめる(): void
+    {
+        $h = $this->bundled() + ['2027-01-04' => '臨時の休日'];
+        ksort($h);
+        $this->fakeResponse($this->csvOf($h));
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::reject('根拠が無い', 'AI')));
+        $this->artisan('ja-holiday:update')->assertExitCode(1);   // 確認役が止める（記録あり）
+
+        // 待つ間に日付が来る変更なので、認められればすぐ反映。ただし確認役の間に 1/4 を過ぎた
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::approve('改正を確認', 'AI'), '2027-01-05 00:00:10 Asia/Tokyo'));
+        CarbonImmutable::setTestNow('2027-01-04 23:59:59 Asia/Tokyo');
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('今日より前の祝日が変わっています')->assertExitCode(1);
+        $this->assertFalse(JaHoliday::isHolidayOrFail('2027-01-04'));
+    }
+
+    public function test_記録が読めず_いまのデータも読めない間に別の中身が届いたら_古い記録で数えない(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('root は権限に関係なく読めてしまう');
+        }
+        $b = $this->withYear2028();
+        unset($b['2028-02-23']);
+        Http::fake([self::URL => Http::sequence()->push($this->csvOf($this->withYear2028()))->push($this->csvOf($b))->push($this->csvOf($this->withYear2028()))]);
+        $this->artisan('ja-holiday:update')->assertExitCode(0);
+
+        chmod($this->storageCsv, 0);
+        chmod($this->stagedPath(), 0);
+        try {
+            $this->at('2027-01-05');
+            $this->artisan('ja-holiday:update')->assertExitCode(1);
+        } finally {
+            chmod($this->storageCsv, 0644);
+            if (is_file($this->stagedPath())) {
+                chmod($this->stagedPath(), 0644);
+            }
+        }
+
+        $this->at('2027-01-06');
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('2027-01-13 以降')->assertExitCode(0);
+        $this->assertFalse(JaHoliday::isCovered('2028-01-01'));
+    }
+
+    public function test_数えない日の設定を変えたら数え直す(): void
+    {
+        config(['ja-holiday.settle_excluded_days' => HolidayUpdater::YEAR_END]);
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::reject('根拠が無い', 'AI')));
+        $x = $this->bundled();
+        unset($x['2027-02-23']);
+        $this->fakeResponse($this->csvOf($x));
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('2027-01-10 以降の更新で反映します')->assertExitCode(1);
+
+        // 案内した 1/10 より前に、設定を変えただけで反映されない
+        config(['ja-holiday.settle_excluded_days' => []]);
+        $this->at('2027-01-06');
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('2027-01-13 以降の更新で反映します')->assertExitCode(1);
+        $this->assertTrue(JaHoliday::isHolidayOrFail('2027-02-23'));
+    }
+
+    public function test_数えない日が長くても_反映日まで記録を使い続ける(): void
+    {
+        // 1/1〜3/15 を数えない
+        $excluded = array_map(static fn (int $i): string => CarbonImmutable::parse('2027-01-01')->addDays($i)->format('m-d'), range(0, 73));
+        config(['ja-holiday.settle_excluded_days' => $excluded]);
+        $reviewer = new FakeReviewer(ReviewResult::approve('改正を確認', 'AI'));
+        $this->app->instance(FakeReviewer::class, $reviewer);
+        $this->fakeResponse($this->csvOf($this->withYear2028()));
+        $this->at('2026-12-31');
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('2027-03-22 以降')->assertExitCode(0);
+
+        $this->at('2027-03-21');
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('反映待ち')->assertExitCode(0);
+        $this->at('2027-03-22');
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('待って反映しました')->assertExitCode(0);
+        $this->assertSame(1, $reviewer->calls);
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: bool}>
+     */
+    public static function 記録の古さの境目(): array
+    {
+        // 12/30 に見つけて 7日（数えない日なし）＝反映日 1/6。反映日から 60日後＝3/7
+        return [
+            '反映日から60日後は使う' => ['2027-03-07', true],
+            '反映日から61日後は数え直す' => ['2027-03-08', false],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('記録の古さの境目')]
+    public function test_記録は反映日から60日まで使う(string $day, bool $used): void
+    {
+        $reviewer = new FakeReviewer(ReviewResult::reject('根拠が無い', 'AI'));
+        $this->app->instance(FakeReviewer::class, $reviewer);
+        $h = $this->withYear2028();
+        unset($h['2028-12-23']);
+        $raw = $this->csvOf($this->withYear2028());
+        $this->fakeResponse($raw);
+        $this->artisan('ja-holiday:update')->assertExitCode(1);
+        $record = json_decode((string) file_get_contents($this->stagedPath()), true);
+        $record['review']['approved'] = true;   // 認めて待っている記録にする（確認役を呼ばずに使われるか見る）
+        $record['pending_id'] = null;
+        file_put_contents($this->stagedPath(), (string) json_encode($record, JSON_UNESCAPED_UNICODE));
+
+        $this->at($day);
+        $this->artisan('ja-holiday:update')->assertExitCode($used ? 0 : 1);
+        $this->assertSame($used ? 1 : 2, $reviewer->calls);
+    }
+
+    public function test_止めた変更の日付が反映日ちょうどなら自動では反映しない(): void
+    {
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::reject('根拠が無い', 'AI')));
+        $h = $this->bundled() + ['2027-01-06' => '臨時の休日'];
+        ksort($h);
+        $this->fakeResponse($this->csvOf($h));
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('自動では反映しません')->assertExitCode(1);
+
+        $this->at('2027-01-06');
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('自動では反映しません')->assertExitCode(1);
+        $this->assertFalse(JaHoliday::isHolidayOrFail('2027-01-06'));
+    }
+
+    public function test_待つ間に崩れた取得があれば数え直す(): void
+    {
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::reject('根拠が無い', 'AI')));
+        $raw = $this->csvOf($this->withYear2028());
+        Http::fake([self::URL => Http::sequence()->push($raw)->push('<html>メンテナンス中</html>')->push($raw)]);
+        $this->artisan('ja-holiday:update')->assertExitCode(1);
+        $this->at('2027-01-05');
+        $this->artisan('ja-holiday:update')->assertExitCode(1);
+
+        $this->at('2027-01-06');
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('2027-01-13 以降の更新で反映します')->assertExitCode(1);
+        $this->assertFalse(JaHoliday::isCovered('2028-01-01'));
+    }
+
+    /**
+     * @return array<string, array{0: callable(self): void, 1: string}>
+     */
+    public static function 失敗するforce(): array
+    {
+        return [
+            '識別子違い' => [static function (self $t): void {}, '00000000'],
+            '保留データの食い違い' => [static function (self $t): void {
+                $b = $t->bundled();
+                unset($b['2027-02-23']);
+                file_put_contents($t->storageCsv.'.pending', $t->csvOf($b));
+            }, 'B'],
+        ];
+    }
+
+    /**
+     * @param  callable(self): void  $prepare
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('失敗するforce')]
+    public function test_失敗したforceは記録を残す_理由ごと(callable $prepare, string $id): void
+    {
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::reject('根拠が無い', 'AI')));
+        $this->fakeResponse($this->csvOf($this->withYear2028()));
+        $this->artisan('ja-holiday:update')->assertExitCode(1);
+        $record = file_get_contents($this->stagedPath());
+
+        $prepare($this);
+        if ($id === 'B') {
+            $id = HolidayUpdater::pendingId((string) file_get_contents($this->storageCsv.'.pending'), $this->bundled());
+        }
+        $this->artisan('ja-holiday:update', ['--force' => $id])->assertExitCode(1);
+
+        $this->assertSame($record, file_get_contents($this->stagedPath()));
+    }
+
+    public function test_止めた日から日が経っても_設定を変えても_forceは通る(): void
+    {
+        $this->app->instance(FakeReviewer::class, new FakeReviewer(ReviewResult::reject('根拠が無い', 'AI')));
+        $raw = $this->csvOf($this->withYear2028());
+        $this->fakeResponse($raw);
+        $this->artisan('ja-holiday:update')->assertExitCode(1);
+
+        config(['ja-holiday.settle_days' => 3, 'ja-holiday.settle_excluded_days' => ['05-05']]);
+        $this->at('2027-06-01');
+        $this->artisan('ja-holiday:update', ['--force' => HolidayUpdater::pendingId($raw, $this->bundled())])->assertExitCode(0);
+        $this->assertTrue(JaHoliday::isHolidayOrFail('2028-01-01'));
+    }
+
+    public function test_取り下げが決まったあと保存に失敗しても_取り下げを知らせる(): void
+    {
+        Http::fake([self::URL => Http::sequence()->push($this->csvOf($this->withYear2028()))->push($this->csvOf($this->bundled())."\r\n")->push($this->csvOf($this->bundled())."\r\n")]);
+        $this->artisan('ja-holiday:update')->assertExitCode(0);
+
+        UnlinkFailure::$storage = true;
+        try {
+            $this->at('2027-01-02');
+            $this->artisan('ja-holiday:update')->assertExitCode(1);
+        } finally {
+            UnlinkFailure::$storage = false;
+        }
+        Event::assertDispatchedTimes(HolidayUpdateStagedCancelled::class, 1);
+        Event::assertDispatchedTimes(HolidayUpdateFailed::class, 1);
+
+        // 次の更新で二重に知らせない
+        $this->at('2027-01-03');
+        $this->artisan('ja-holiday:update')->assertExitCode(0);
+        Event::assertDispatchedTimes(HolidayUpdateStagedCancelled::class, 1);
+    }
+
+    public function test_数えない日の書式違いは_変更が無い更新でも気付ける(): void
+    {
+        config(['ja-holiday.settle_excluded_days' => ['1-1']]);
+        $this->fakeResponse($this->csvOf($this->bundled()));
+
+        $this->artisan('ja-holiday:update')->expectsOutputToContain('settle_excluded_days')->assertExitCode(1);
     }
 
     /**
