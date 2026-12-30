@@ -7,34 +7,61 @@ namespace Wttks\JaHoliday;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use InvalidArgumentException;
+use Throwable;
+use Wttks\JaHoliday\Exceptions\HolidayOutOfRangeException;
+use Wttks\JaHoliday\Exceptions\InvalidHolidayDataException;
 
 /**
  * 日本の祝日の判定・一覧。
  *
- * データは ja-holiday:update で取得した CSV（storage）を使い、無ければ同梱の CSV を使う。
- * 祝日データの範囲外の年は「祝日ではない」と返すので、その年を扱ってよいかは isCovered() で確かめること
- * （例: 翌年分がまだ公開されていない年末に、翌年の元日を平日扱いしない）。
+ * データは ja-holiday:update で取得した CSV（storage）と同梱の CSV のうち、最後の年が新しいほうを使う。
+ * どちらも読むたびに HolidayDataValidator で検証する。保存済みが壊れていたら同梱に逃げず例外にする
+ * （古いデータで黙って判定しない）。
+ *
+ * 祝日データの範囲外の年は isHoliday() が false を返す。営業日の判定など、範囲外で止めたいときは
+ * isHolidayOrFail() を使う（範囲の確認と判定を同じデータで1回に行う）。
  */
 class JaHoliday
 {
-    /** @var array<string, string>|null 'Y-m-d' => 祝日名 */
-    private ?array $holidays = null;
+    /** @var array{holidays: array<string, string>, path: string}|null */
+    private ?array $snapshot = null;
 
-    /** 読み込んだファイルとその更新時刻（別プロセスで更新されたら読み直す） */
+    /** 読み込んだときのファイルの状態（別プロセスで差し替えられたら読み直す） */
     private ?string $loadedKey = null;
 
     public function __construct(
         private readonly HolidayCsvParser $parser,
+        private readonly HolidayDataValidator $validator,
         private readonly string $storagePath,
         private readonly string $bundledPath,
     ) {}
 
     /**
-     * 祝日（振替休日・国民の休日を含む）なら true
+     * 祝日（振替休日・国民の休日を含む）なら true。データの範囲外の年は false
      */
     public function isHoliday(DateTimeInterface|string $date): bool
     {
         return isset($this->all()[$this->toDateString($date)]);
+    }
+
+    /**
+     * 祝日なら true。データの範囲外の年なら例外（営業日の判定などで使う）
+     *
+     * @throws HolidayOutOfRangeException
+     */
+    public function isHolidayOrFail(DateTimeInterface|string $date): bool
+    {
+        $day = $this->toDateString($date);
+        $holidays = $this->all();
+
+        $year = (int) substr($day, 0, 4);
+        if ($year < self::yearOf(array_key_first($holidays)) || $year > self::yearOf(array_key_last($holidays))) {
+            throw new HolidayOutOfRangeException(
+                "{$day} は祝日データの範囲外です（".self::yearOf(array_key_first($holidays)).'〜'.self::yearOf(array_key_last($holidays)).'年）。'
+            );
+        }
+
+        return isset($holidays[$day]);
     }
 
     /**
@@ -70,7 +97,7 @@ class JaHoliday
     }
 
     /**
-     * その日の年が祝日データの範囲内なら true
+     * その日の年が祝日データの範囲内なら true（範囲内の年はどれも揃っていることを検証済み）
      */
     public function isCovered(DateTimeInterface|string $date): bool
     {
@@ -84,7 +111,7 @@ class JaHoliday
      */
     public function firstYear(): int
     {
-        return (int) substr((string) array_key_first($this->all()), 0, 4);
+        return self::yearOf(array_key_first($this->all()));
     }
 
     /**
@@ -92,36 +119,27 @@ class JaHoliday
      */
     public function lastYear(): int
     {
-        return (int) substr((string) array_key_last($this->all()), 0, 4);
+        return self::yearOf(array_key_last($this->all()));
     }
 
     /**
      * 全祝日（日付順）
      *
      * @return array<string, string> 'Y-m-d' => 祝日名
+     *
+     * @throws InvalidHolidayDataException 保存済み・同梱の CSV が読めない、または検証に通らない
      */
     public function all(): array
     {
-        $path = $this->sourcePath();
-        clearstatcache(true, $path);
-        $key = $path.'@'.(string) filemtime($path).'@'.(string) filesize($path);
-
-        if ($this->holidays === null || $this->loadedKey !== $key) {
-            $raw = file_get_contents($path);
-            // 保存済みの CSV が壊れていたら同梱に逃げず失敗させる（古いデータで黙って判定しない）
-            $this->holidays = $this->parser->parse($raw === false ? '' : $raw);
-            $this->loadedKey = $key;
-        }
-
-        return $this->holidays;
+        return $this->snapshot()['holidays'];
     }
 
     /**
-     * いま使っている CSV のパス（取得済みがあればそれ・無ければ同梱）
+     * いま使っている CSV のパス
      */
     public function sourcePath(): string
     {
-        return is_file($this->storagePath) ? $this->storagePath : $this->bundledPath;
+        return $this->snapshot()['path'];
     }
 
     /**
@@ -133,12 +151,84 @@ class JaHoliday
     }
 
     /**
+     * 同梱の CSV の祝日（保存済みが壊れているときの比較の基準に使う）
+     *
+     * @return array<string, string>
+     */
+    public function bundled(): array
+    {
+        return $this->load($this->bundledPath);
+    }
+
+    /**
      * 読み込み済みのデータを捨てる（次の呼び出しで読み直す）
      */
     public function flush(): void
     {
-        $this->holidays = null;
+        $this->snapshot = null;
         $this->loadedKey = null;
+    }
+
+    /**
+     * @return array{holidays: array<string, string>, path: string}
+     */
+    private function snapshot(): array
+    {
+        $key = $this->fileKey($this->storagePath).'|'.$this->fileKey($this->bundledPath);
+
+        if ($this->snapshot === null || $this->loadedKey !== $key) {
+            $bundled = $this->load($this->bundledPath);
+            $snapshot = ['holidays' => $bundled, 'path' => $this->bundledPath];
+
+            if (is_file($this->storagePath)) {
+                $stored = $this->load($this->storagePath);
+                // 保存済みが同梱より古い（取得が止まったままパッケージを更新した）なら同梱を使う
+                if (self::yearOf(array_key_last($stored)) >= self::yearOf(array_key_last($bundled))) {
+                    $snapshot = ['holidays' => $stored, 'path' => $this->storagePath];
+                }
+            }
+
+            $this->snapshot = $snapshot;
+            $this->loadedKey = $key;
+        }
+
+        return $this->snapshot;
+    }
+
+    /**
+     * @return array<string, string>
+     *
+     * @throws InvalidHolidayDataException
+     */
+    private function load(string $path): array
+    {
+        try {
+            $raw = file_get_contents($path);
+        } catch (Throwable $e) {
+            throw new InvalidHolidayDataException("祝日 CSV を読めませんでした: {$path}", 0, $e);
+        }
+
+        if ($raw === false) {
+            throw new InvalidHolidayDataException("祝日 CSV を読めませんでした: {$path}");
+        }
+
+        $holidays = $this->parser->parse($raw);
+        $this->validator->validate($holidays, CarbonImmutable::now());
+
+        return $holidays;
+    }
+
+    /**
+     * ファイルの状態。rename で差し替えると inode が変わるので、同じ秒・同じサイズでも気付ける
+     */
+    private function fileKey(string $path): string
+    {
+        clearstatcache(true, $path);
+        $stat = @stat($path);
+
+        return $stat === false
+            ? 'none'
+            : implode(':', [$stat['ino'], $stat['mtime'], $stat['ctime'], $stat['size']]);
     }
 
     /**
@@ -153,6 +243,15 @@ class JaHoliday
         );
     }
 
+    private static function yearOf(int|string|null $date): int
+    {
+        return (int) substr((string) $date, 0, 4);
+    }
+
+    /**
+     * 'Y-m-d' または 'Y/m/d'（月日は1〜2桁）だけ受け付ける。存在しない日・空文字・それ以外の形は例外
+     * （Carbon に任せると 2027-02-30 が 3/2、空文字が今日になり、別の日を黙って判定してしまう）
+     */
     private function toDateString(DateTimeInterface|string $date): string
     {
         // DateTime は持っている日付のまま使う（タイムゾーン変換で日がずれないように）
@@ -160,6 +259,11 @@ class JaHoliday
             return $date->format('Y-m-d');
         }
 
-        return CarbonImmutable::parse($date)->format('Y-m-d');
+        if (! preg_match('#\A(\d{4})([-/])(\d{1,2})\2(\d{1,2})\z#', $date, $m)
+            || ! checkdate((int) $m[3], (int) $m[4], (int) $m[1])) {
+            throw new InvalidArgumentException("日付は Y-m-d 形式の存在する日で指定してください（{$date}）。");
+        }
+
+        return sprintf('%04d-%02d-%02d', (int) $m[1], (int) $m[3], (int) $m[4]);
     }
 }
