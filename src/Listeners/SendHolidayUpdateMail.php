@@ -10,6 +10,7 @@ use Wttks\JaHoliday\Events\HolidaysUpdated;
 use Wttks\JaHoliday\Events\HolidayUpdateFailed;
 use Wttks\JaHoliday\Events\HolidayUpdateRejected;
 use Wttks\JaHoliday\Events\HolidayUpdateStaged;
+use Wttks\JaHoliday\Events\HolidayUpdateStagedCancelled;
 use Wttks\JaHoliday\HolidayUpdater;
 use Wttks\JaHoliday\Notifications\HolidayUpdateNotification;
 
@@ -19,7 +20,7 @@ use Wttks\JaHoliday\Notifications\HolidayUpdateNotification;
  */
 final class SendHolidayUpdateMail
 {
-    public function handle(HolidaysUpdated|HolidayUpdateRejected|HolidayUpdateFailed|HolidayUpdateStaged $event): void
+    public function handle(HolidaysUpdated|HolidayUpdateRejected|HolidayUpdateFailed|HolidayUpdateStaged|HolidayUpdateStagedCancelled $event): void
     {
         // 空白を除いて重複を落とす（同じ宛先に2通送らない）
         $to = array_values(array_unique(array_filter(

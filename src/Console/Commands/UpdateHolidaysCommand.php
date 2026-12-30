@@ -24,11 +24,20 @@ class UpdateHolidaysCommand extends Command
     {
         try {
             $id = $this->option('force');
+            // 値なしの --force を普通の取得として動かさない（保留データが消えるのを防ぐ）
+            if ($this->input->hasParameterOption('--force') && (! is_string($id) || trim($id) === '')) {
+                $this->error('--force には、止めたときに出た保留データの識別子を付けてください（例: --force=ab12cd34）。');
+
+                return self::FAILURE;
+            }
             $result = $updater->update(is_string($id) ? $id : null);
         } catch (HolidayUpdateRejectedException $e) {
             $this->error($e->getMessage());
             foreach ($e->changes->lines() as $line) {
                 $this->line('  '.$line);
+            }
+            if ($e->repeated) {
+                $this->line('  前回止めたものと同じ内容のため、確認役は呼んでいません（お知らせも送っていません）。');
             }
             $this->line("  内容を確かめ、正しければ php artisan ja-holiday:update --force={$e->pendingId} で取り込んでください。");
 

@@ -10,6 +10,7 @@ use Wttks\JaHoliday\Events\HolidaysUpdated;
 use Wttks\JaHoliday\Events\HolidayUpdateFailed;
 use Wttks\JaHoliday\Events\HolidayUpdateRejected;
 use Wttks\JaHoliday\Events\HolidayUpdateStaged;
+use Wttks\JaHoliday\Events\HolidayUpdateStagedCancelled;
 use Wttks\JaHoliday\Review\ReviewResult;
 
 /**
@@ -18,7 +19,7 @@ use Wttks\JaHoliday\Review\ReviewResult;
 final class HolidayUpdateNotification extends Notification
 {
     public function __construct(
-        private readonly HolidaysUpdated|HolidayUpdateRejected|HolidayUpdateFailed|HolidayUpdateStaged $event,
+        private readonly HolidaysUpdated|HolidayUpdateRejected|HolidayUpdateFailed|HolidayUpdateStaged|HolidayUpdateStagedCancelled $event,
     ) {}
 
     /**
@@ -45,12 +46,18 @@ final class HolidayUpdateNotification extends Notification
                 ->line('翌年分が取り込めないままだと、その年の営業日を判定できません。');
         }
 
+        if ($this->event instanceof HolidayUpdateStagedCancelled) {
+            return $mail->subject("[{$app}] 反映待ちの祝日データの変更を取り下げました")
+                ->line('反映待ちにしていた祝日データの変更は、内閣府のデータが元に戻ったため反映しません。')
+                ->line('いまの祝日データはそのままです。');
+        }
+
         if ($this->event instanceof HolidayUpdateRejected) {
             $mail->error()
                 ->subject("[{$app}] 祝日データの変更を取り込みませんでした（確認が必要です）")
                 ->line('内閣府の祝日 CSV に変更がありましたが、確認役が取り込みを止めました。')
                 ->line("内容を確かめ、正しければ `php artisan ja-holiday:update --force={$this->event->pendingId}` で取り込んでください。")
-                ->line('止めた変更の日付を過ぎると --force でも取り込めません（過去の祝日は変わらないため）。その場合は README の「手で置く」を参照してください。');
+                ->line('いまの祝日データに入っている年の変更は、その日付を過ぎると --force でも取り込めません（過去の祝日は変わらないため）。その場合は README の「手で置く」を参照してください。新しい年の追加はこの制限の対象外です。');
         } elseif ($this->event instanceof HolidayUpdateStaged) {
             $mail->subject("[{$app}] 祝日データの変更を見つけました（{$this->event->applyOn} に反映予定）")
                 ->line("内閣府の祝日 CSV に変更がありました。すぐには反映せず、{$this->event->applyOn} 以降の最初の更新で反映します。")
