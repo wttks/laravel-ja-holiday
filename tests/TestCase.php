@@ -106,6 +106,32 @@ class TestCase extends OrchestraTestCase
         return $this->bundled() + ($limit === null ? $year : array_slice($year, 0, $limit, true));
     }
 
+    /**
+     * 同梱の 2027年の海の日（7/19）を 7/20 に動かしたもの（件数・サイズは同じ）
+     *
+     * @return array<string, string>
+     */
+    public function movedUmiNoHi(): array
+    {
+        $holidays = $this->bundled();
+        unset($holidays['2027-07-19']);
+        $holidays['2027-07-20'] = '海の日';
+        ksort($holidays);
+
+        return $holidays;
+    }
+
+    /**
+     * 同梱に 2028年分を足したもの。$drop を渡すとその月日を落とす（末尾切れ等の再現用）
+     *
+     * @param  list<string>  $drop  'MM-DD'
+     * @return array<string, string>
+     */
+    public function withYear2028Except(array $drop): array
+    {
+        return array_filter($this->withYear2028(), static fn (string $d): bool => ! (str_starts_with($d, '2028-') && in_array(substr($d, 5), $drop, true)), ARRAY_FILTER_USE_KEY);
+    }
+
     protected function putStorage(string $raw): void
     {
         @mkdir(dirname($this->storageCsv), 0775, true);

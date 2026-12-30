@@ -46,14 +46,26 @@ final class HolidayChangeSet
     }
 
     /**
-     * 今日より前の日付の変更（起こり得ない＝壊れたデータ）
+     * 今日より前の日付の変更（起こり得ない＝壊れたデータ）。
+     * いまのデータに入っている年の範囲内だけを見る。まだ入っていない年が増えるのは（年明けに来年分を補う場合も）
+     * 過去の変更ではなく、確認役に渡す
      *
      * @return list<string> 日付
      */
     public function pastDates(): array
     {
+        if ($this->current === []) {
+            return [];
+        }
+        $first = (int) substr((string) array_key_first($this->current), 0, 4);
+        $last = (int) substr((string) array_key_last($this->current), 0, 4);
+
         $dates = array_keys($this->added + $this->removed + $this->renamed);
-        $past = array_values(array_filter($dates, fn (string $date): bool => $date < $this->today));
+        $past = array_values(array_filter($dates, function (string $date) use ($first, $last): bool {
+            $year = (int) substr($date, 0, 4);
+
+            return $date < $this->today && $year >= $first && $year <= $last;
+        }));
         sort($past);
 
         return $past;

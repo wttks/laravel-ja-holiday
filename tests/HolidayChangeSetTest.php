@@ -45,6 +45,22 @@ class HolidayChangeSetTest extends TestCase
         $this->assertSame(['2026-12-29'], $changes->pastDates());
     }
 
+    public function test_いまのデータに無い年の追加は過去扱いしない(): void
+    {
+        // 年明け（2028-01-10）に 2028年分を補う：2028-01-01 は今日より前だが、いまのデータ（2027年まで）の範囲外
+        $changes = new HolidayChangeSet($this->bundled(), $this->withYear2028(), '2028-01-10');
+
+        $this->assertSame([], $changes->pastDates());
+    }
+
+    public function test_いまのデータの範囲内の過去の名前の変更は過去扱い(): void
+    {
+        $next = $this->bundled();
+        $next['2026-01-01'] = '元旦';
+
+        $this->assertSame(['2026-01-01'], (new HolidayChangeSet($this->bundled(), $next, self::TODAY))->pastDates());
+    }
+
     public function test_年ごとの件数(): void
     {
         $changes = new HolidayChangeSet($this->bundled(), $this->withYear2028(), self::TODAY);
@@ -68,11 +84,18 @@ class HolidayChangeSetTest extends TestCase
 
     public function test_機械判定_件数が同じ移動は取り込む(): void
     {
-        $next = $this->bundled();
-        unset($next['2027-11-23']);
-        $next['2027-11-24'] = '勤労感謝の日';
+        $this->assertTrue((new RuleBasedReviewer)->review(new HolidayChangeSet($this->bundled(), $this->movedUmiNoHi(), self::TODAY))->approved);
+    }
 
-        $this->assertTrue((new RuleBasedReviewer)->review(new HolidayChangeSet($this->bundled(), $next, self::TODAY))->approved);
+    public function test_機械判定_名前の変更は止める(): void
+    {
+        $next = $this->bundled();
+        $next['2027-11-23'] = '勤労感';
+
+        $review = (new RuleBasedReviewer)->review(new HolidayChangeSet($this->bundled(), $next, self::TODAY));
+
+        $this->assertFalse($review->approved);
+        $this->assertStringContainsString('「勤労感謝の日」→「勤労感」', $review->reason);
     }
 
     public function test_機械判定_新しい年は15件ちょうどなら取り込み_14件なら止める(): void
