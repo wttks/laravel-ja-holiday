@@ -31,12 +31,15 @@ final class HolidayUpdateNotification extends Notification
     public function toMail(object $notifiable): MailMessage
     {
         $app = (string) config('app.name');
-        $mail = new MailMessage;
+        $mail = (new MailMessage)
+            ->greeting('祝日データのお知らせ')
+            ->salutation($app);
 
         if ($this->event instanceof HolidayUpdateFailed) {
             return $mail->error()
                 ->subject("[{$app}] 祝日データの更新に失敗しました")
-                ->line('内閣府の祝日 CSV の取得・保存に失敗しました。いまの祝日データはそのまま使われています。')
+                ->line('内閣府の祝日 CSV の取得・保存に失敗しました。保存済みの祝日データは書き換えていません。')
+                ->line('いまの祝日データで判定できているか（祝日の判定でエラーになっていないか）を確かめてください。')
                 ->line('理由: '.$this->event->message)
                 ->line('翌年分が取り込めないままだと、その年の営業日を判定できません。');
         }

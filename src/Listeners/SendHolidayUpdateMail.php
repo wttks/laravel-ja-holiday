@@ -27,11 +27,14 @@ final class SendHolidayUpdateMail
             return;
         }
 
-        try {
-            Notification::route('mail', array_map('trim', $to))->notifyNow(new HolidayUpdateNotification($event));
-        } catch (Throwable $e) {
-            // メールが送れなくても更新の結果（保存済み）は変えない。失敗はログに残す
-            report($e);
+        // 宛先ごとに送る（1件の宛先の誤りで全員に届かなくなるのを防ぐ・互いのアドレスも見せない）
+        foreach ($to as $address) {
+            try {
+                Notification::route('mail', trim($address))->notifyNow(new HolidayUpdateNotification($event));
+            } catch (Throwable $e) {
+                // メールが送れなくても更新の結果（保存済み）は変えない。失敗はログに残す
+                report($e);
+            }
         }
     }
 }

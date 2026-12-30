@@ -32,6 +32,7 @@ class JaHolidayServiceProvider extends ServiceProvider
                 (int) $config->get('ja-holiday.min_rows', 500),
                 (int) $config->get('ja-holiday.min_per_year', 9),
                 (int) $config->get('ja-holiday.max_years_ahead', 2),
+                array_values((array) $config->get('ja-holiday.required_dates', ['01-01', '11-23'])),
             );
         });
 
@@ -72,7 +73,8 @@ class JaHolidayServiceProvider extends ServiceProvider
                 $app->make(JaHoliday::class),
                 new HolidayCsvParser,
                 $app->make(HolidayDataValidator::class),
-                $app->make(HolidayChangeReviewer::class),
+                // 確認役は変更があるときだけ作る（AI の準備に失敗しても、変更なしの更新は止めない）
+                static fn (): HolidayChangeReviewer => $app->make(HolidayChangeReviewer::class),
                 $app->make(RuleBasedReviewer::class),
                 $app->make(Dispatcher::class),
                 (string) $app['config']->get('ja-holiday.source_url'),
