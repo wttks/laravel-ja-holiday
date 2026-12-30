@@ -15,8 +15,8 @@ use Wttks\JaHoliday\Exceptions\InvalidHolidayDataException;
  * 日本の祝日の判定・一覧。
  *
  * データは ja-holiday:update で取得した CSV（storage）と同梱の CSV のうち、最後の年が新しいほうを使う。
- * どちらも読むたびに HolidayDataValidator で検証する。保存済みが壊れていたら同梱に逃げず例外にする
- * （古いデータで黙って判定しない）。
+ * どちらも読むたびに HolidayDataValidator で検証する（「今日」は日本時間）。保存済みが壊れている・
+ * 権限が無くて見えないときは、同梱に逃げず例外にする（古いデータで黙って判定しない）。
  *
  * 祝日データの範囲外の年は isHoliday() が false を返す。営業日の判定など、範囲外で止めたいときは
  * isHolidayOrFail() を使う（範囲の確認と判定を同じデータで1回に行う）。
@@ -180,7 +180,7 @@ class JaHoliday
             $bundled = $this->load($this->bundledPath);
             $snapshot = ['holidays' => $bundled, 'path' => $this->bundledPath];
 
-            if (is_file($this->storagePath)) {
+            if ($this->storageExists()) {
                 $stored = $this->load($this->storagePath);
                 // 保存済みが同梱より古い（取得が止まったままパッケージを更新した）なら同梱を使う
                 if (self::yearOf(array_key_last($stored)) >= self::yearOf(array_key_last($bundled))) {
@@ -213,22 +213,53 @@ class JaHoliday
         }
 
         $holidays = $this->parser->parse($raw);
-        $this->validator->validate($holidays, CarbonImmutable::now());
+        $this->validator->validate($holidays, CarbonImmutable::now(HolidayUpdater::TIMEZONE));
 
         return $holidays;
     }
 
     /**
-     * ファイルの状態。rename で差し替えると inode が変わるので、同じ秒・同じサイズでも気付ける
+     * 保存済みがあるか。「無い」と「権限が無くて見えない」を区別し、見えないときは例外にする
+     * （黙って同梱に戻ると、保存済みで取り込んだ変更が判定に効かなくなる）
+     *
+     * @throws InvalidHolidayDataException
+     */
+    private function storageExists(): bool
+    {
+        if (is_file($this->storagePath)) {
+            return true;
+        }
+
+        // 一番近い「ある」ディレクトリまでさかのぼり、中を見られるか確かめる
+        $dir = dirname($this->storagePath);
+        while (! is_dir($dir) && dirname($dir) !== $dir) {
+            $dir = dirname($dir);
+        }
+        if (! is_executable($dir)) {
+            throw new InvalidHolidayDataException("祝日 CSV の保存先を確かめられません（権限がありません）: {$dir}");
+        }
+
+        return false;
+    }
+
+    /**
+     * ファイルの状態。rename で差し替えると inode が変わる。
+     * 直近数秒に変わったファイルは中身のハッシュも足す（同じ秒の上書きや inode の使い回しでも気付ける）
      */
     private function fileKey(string $path): string
     {
         clearstatcache(true, $path);
         $stat = @stat($path);
+        if ($stat === false) {
+            return 'none';
+        }
 
-        return $stat === false
-            ? 'none'
-            : implode(':', [$stat['ino'], $stat['mtime'], $stat['ctime'], $stat['size']]);
+        $key = implode(':', [$stat['ino'], $stat['mtime'], $stat['ctime'], $stat['size']]);
+        if (max($stat['mtime'], $stat['ctime']) >= time() - 2) {
+            $key .= ':'.(string) @md5_file($path);
+        }
+
+        return $key;
     }
 
     /**

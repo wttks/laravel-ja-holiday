@@ -137,13 +137,10 @@ class JaHolidayTest extends TestCase
 
     public function test_取得済みが同梱と同じ年までならそちらを使う(): void
     {
-        $holidays = $this->bundled();
-        unset($holidays['2027-11-23']);
-        $holidays['2027-11-24'] = '勤労感謝の日';
-        $this->putStorage($this->csvOf($holidays));
+        $this->putStorage($this->csvOf($this->movedUmiNoHi()));
 
         $this->assertSame($this->storageCsv, JaHoliday::sourcePath());
-        $this->assertTrue(JaHoliday::isHoliday('2027-11-24'));
+        $this->assertTrue(JaHoliday::isHoliday('2027-07-20'));
     }
 
     public function test_取得済みが同梱より新しい年まであればそちらを使う(): void
@@ -162,14 +159,11 @@ class JaHolidayTest extends TestCase
         $this->assertSame(realpath(JaHolidayServiceProvider::BUNDLED_CSV), realpath(JaHoliday::sourcePath()));
     }
 
-    public function test_同じ秒_同じサイズで差し替えられても読み直す(): void
+    public function test_同じ秒_同じサイズで差し替えられても読み直す_古いファイル(): void
     {
-        $moved = $this->bundled();
-        unset($moved['2027-11-23']);
-        $moved['2027-11-24'] = '勤労感謝の日';
-        $this->putStorage($this->csvOf($moved));
+        $this->putStorage($this->csvOf($this->movedUmiNoHi()));
         touch($this->storageCsv, 1_700_000_000);
-        $this->assertTrue(JaHoliday::isHoliday('2027-11-24'));
+        $this->assertTrue(JaHoliday::isHoliday('2027-07-20'));
 
         // 同じサイズの正しいデータを別名で書き、mtime を揃えて rename（別プロセスの更新を想定・flush しない）
         $next = $this->storageCsv.'.next';
@@ -178,8 +172,57 @@ class JaHolidayTest extends TestCase
         touch($next, 1_700_000_000);
         rename($next, $this->storageCsv);
 
-        $this->assertTrue(JaHoliday::isHoliday('2027-11-23'));
-        $this->assertFalse(JaHoliday::isHoliday('2027-11-24'));
+        $this->assertTrue(JaHoliday::isHoliday('2027-07-19'));
+        $this->assertFalse(JaHoliday::isHoliday('2027-07-20'));
+    }
+
+    public function test_同じ秒に同じファイルへ上書きされても読み直す(): void
+    {
+        $this->putStorage($this->csvOf($this->bundled()));
+        $now = time();
+        touch($this->storageCsv, $now);
+        $this->assertTrue(JaHoliday::isHoliday('2027-07-19'));
+
+        // inode も mtime もサイズも同じまま中身だけ変わる（同じ秒の上書き）
+        file_put_contents($this->storageCsv, $this->csvOf($this->movedUmiNoHi()));
+        touch($this->storageCsv, $now);
+
+        $this->assertTrue(JaHoliday::isHoliday('2027-07-20'));
+    }
+
+    public function test_保存先が権限で見えなければ同梱に逃げず失敗する(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('root は権限に関係なく読めるため、一般ユーザー（www-data など）で実行して確かめる');
+        }
+        $this->putStorage($this->csvOf($this->movedUmiNoHi()));
+        $dir = dirname($this->storageCsv);
+        chmod($dir, 0);
+
+        try {
+            $this->expectException(InvalidHolidayDataException::class);
+            $this->expectExceptionMessage('権限');
+            JaHoliday::isHoliday('2027-07-20');
+        } finally {
+            chmod($dir, 0775);
+        }
+    }
+
+    public function test_保存先のディレクトリがまだ無ければ同梱を使う(): void
+    {
+        $this->assertDirectoryDoesNotExist(dirname($this->storageCsv));
+        $this->assertTrue(JaHoliday::isHoliday('2027-07-19'));
+    }
+
+    public function test_保存済みの最後の年の11月23日が欠けていたら読み込み時に失敗する(): void
+    {
+        $holidays = $this->bundled();
+        unset($holidays['2027-11-23']);
+        $this->putStorage($this->csvOf($holidays));
+
+        $this->expectException(InvalidHolidayDataException::class);
+        $this->expectExceptionMessage('11-23');
+        JaHoliday::isHolidayOrFail('2027-11-23');
     }
 
     public function test_取得済みが壊れていたら同梱に逃げず失敗する(): void
