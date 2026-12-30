@@ -9,6 +9,10 @@ namespace Wttks\JaHoliday\Review;
  */
 final class ReviewResult
 {
+    public readonly string $reason;
+
+    public readonly string $reviewer;
+
     /**
      * 根拠（URL など）。文字列以外が渡されても文字列にそろえる（メールが送れなくなるのを防ぐ）
      *
@@ -21,13 +25,16 @@ final class ReviewResult
      */
     public function __construct(
         public readonly bool $approved,
-        public readonly string $reason,
-        public readonly string $reviewer,
+        string $reason,
+        string $reviewer,
         array $evidence = [],
         public readonly bool $fallback = false,
     ) {
+        // 壊れた文字（外部の例外メッセージ等）を置き換える（記録の JSON・メールが作れなくなるのを防ぐ）
+        $this->reason = mb_scrub($reason, 'UTF-8');
+        $this->reviewer = mb_scrub($reviewer, 'UTF-8');
         $this->evidence = array_values(array_map(
-            static fn (mixed $item): string => is_scalar($item) || $item instanceof \Stringable ? (string) $item : (string) json_encode($item, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            static fn (mixed $item): string => mb_scrub(is_scalar($item) || $item instanceof \Stringable ? (string) $item : (string) json_encode($item, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), 'UTF-8'),
             $evidence,
         ));
     }

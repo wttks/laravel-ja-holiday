@@ -17,6 +17,7 @@ class HolidayUpdateRejectedException extends RuntimeException
         public readonly HolidayChangeSet $changes,
         public readonly ReviewResult $review,
         public readonly string $pendingId,
+        public readonly bool $repeated = false,
     ) {
         parent::__construct('祝日データの変更を取り込みませんでした（'.$review->reviewer.'）: '.$review->reason);
     }
