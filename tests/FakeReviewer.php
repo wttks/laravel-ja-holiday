@@ -20,7 +20,11 @@ final class FakeReviewer implements HolidayChangeReviewer
     /**
      * @param  string|null  $advanceTo  判断の間に進める時刻（日付の変わり目の再現用）
      */
-    public function __construct(private readonly ?ReviewResult $result, private readonly ?string $advanceTo = null) {}
+    public function __construct(
+        private readonly ?ReviewResult $result,
+        private readonly ?string $advanceTo = null,
+        private readonly string $error = 'AI が使えない',
+    ) {}
 
     public function review(HolidayChangeSet $changes): ReviewResult
     {
@@ -29,6 +33,6 @@ final class FakeReviewer implements HolidayChangeReviewer
             CarbonImmutable::setTestNow($this->advanceTo);
         }
 
-        return $this->result ?? throw new RuntimeException('AI が使えない');
+        return $this->result ?? throw new RuntimeException($this->error);
     }
 }

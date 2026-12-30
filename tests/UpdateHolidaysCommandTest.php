@@ -168,6 +168,22 @@ class UpdateHolidaysCommandTest extends TestCase
         Event::assertDispatched(HolidaysUpdated::class, fn (HolidaysUpdated $e): bool => $e->forced);
     }
 
+    public function test_値なしのforceは取得せず失敗し_保留データを残す(): void
+    {
+        $this->putStorage($this->csvOf($this->bundled()));
+        file_put_contents($this->pendingPath(), $this->csvOf($this->withoutEmperorsBirthday()));
+        $this->fakeResponse($this->csvOf($this->bundled()));
+
+        foreach ([null, '', ' '] as $value) {
+            $this->artisan('ja-holiday:update', ['--force' => $value])
+                ->expectsOutputToContain('識別子を付けてください')
+                ->assertExitCode(1);
+        }
+
+        Http::assertNothingSent();
+        $this->assertFileExists($this->pendingPath());
+    }
+
     public function test_保留データが無いforceは失敗(): void
     {
         $this->fakeResponse($this->csvOf($this->withYear2028()));
