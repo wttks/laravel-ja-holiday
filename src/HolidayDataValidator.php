@@ -12,9 +12,11 @@ use Wttks\JaHoliday\Exceptions\InvalidHolidayDataException;
  *
  * - 件数が min_rows 以上
  * - 最初の年〜最後の年のどの年にも min_per_year 件以上ある（年が丸ごと抜けた・誤記で範囲が飛んだを止める）
- * - 最後の年が「今年＋max_years_ahead」以内（2097年などの誤記を止める）
+ * - 最後の年が「今年＋max_years_ahead」以内（2097年などの誤記を止める）。取得時だけ（$today を渡したとき）。
+ *   読み込み時に見ると、利用側のテストで過去へ時間を戻したときに判定が全部例外になるため
  * - どの年にも required_dates（既定 元日 01-01・勤労感謝の日 11-23）がある
- *   （どちらも祝日法で日付が決まっている。11/23 は毎年いちばん最後の祝日なので、末尾が切れるとまずここで止まる）
+ *   （どちらも祝日法で日付が決まっている。2019年以降は振替休日の年を除き 11/23 がその年の最後の祝日なので、
+ *   末尾が切れるとまずここで止まる。11/24 の振替休日だけが欠けた場合は見分けられない）
  */
 final class HolidayDataValidator
 {
@@ -33,10 +35,11 @@ final class HolidayDataValidator
 
     /**
      * @param  array<string, string>  $holidays  'Y-m-d' => 祝日名（日付順）
+     * @param  DateTimeInterface|null  $today  渡したときだけ「最後の年が先すぎないか」を確かめる（取得時）
      *
      * @throws InvalidHolidayDataException
      */
-    public function validate(array $holidays, DateTimeInterface $today): void
+    public function validate(array $holidays, ?DateTimeInterface $today = null): void
     {
         if (count($holidays) < $this->minRows) {
             throw new InvalidHolidayDataException(
@@ -56,8 +59,8 @@ final class HolidayDataValidator
             throw new InvalidHolidayDataException("祝日データの最初の年（{$first}年）がおかしいです。");
         }
 
-        $limit = (int) $today->format('Y') + $this->maxYearsAhead;
-        if ($last > $limit) {
+        $limit = $today === null ? null : (int) $today->format('Y') + $this->maxYearsAhead;
+        if ($limit !== null && $last > $limit) {
             throw new InvalidHolidayDataException("祝日データの最後の年（{$last}年）が先すぎます（{$limit}年まで）。誤記の可能性があります。");
         }
 

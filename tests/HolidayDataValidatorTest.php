@@ -87,6 +87,15 @@ class HolidayDataValidatorTest extends TestCase
         $this->assertInvalid($holidays, '2029年');
     }
 
+    public function test_今日を渡さなければ最後の年の先すぎは見ない(): void
+    {
+        $holidays = $this->bundled();
+        (new HolidayDataValidator(500, 9, 0))->validate($holidays);
+        $this->addToAssertionCount(1);
+
+        $this->assertInvalid($holidays, '先すぎ', new HolidayDataValidator(500, 9, 0));
+    }
+
     public function test_毎年ある日が欠けたら失敗(): void
     {
         $holidays = $this->bundled();

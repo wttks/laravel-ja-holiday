@@ -31,6 +31,11 @@ final class HolidayCsvParser
             throw new InvalidHolidayDataException('祝日 CSV が空です。');
         }
 
+        // 内閣府の CSV は改行で終わる。終わっていなければ最後の行が途中で切れている（祝日名が欠けても読めてしまう）
+        if (! str_ends_with($raw, "\n")) {
+            throw new InvalidHolidayDataException('祝日 CSV が改行で終わっていません。途中で切れた可能性があります。');
+        }
+
         try {
             $rows = CsvReader::string($raw)->hasHeader(false)->rows()->all();
         } catch (Throwable $e) {
