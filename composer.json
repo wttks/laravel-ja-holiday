@@ -1,0 +1,42 @@
+{
+    "name": "wttks/laravel-ja-holiday",
+    "description": "日本の祝日（内閣府「国民の祝日」CSV）を取得・判定する Laravel パッケージ",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.2",
+        "illuminate/support": "^12.0|^13.0",
+        "illuminate/http": "^12.0|^13.0",
+        "illuminate/console": "^12.0|^13.0",
+        "guzzlehttp/guzzle": "^7.8",
+        "wttks/laravel-csv": "^2.0"
+    },
+    "require-dev": {
+        "orchestra/testbench": "^10.0|^11.0",
+        "phpunit/phpunit": "^11.0|^12.0"
+    },
+    "repositories": [
+        { "type": "vcs", "url": "https://github.com/wttks/laravel-csv" }
+    ],
+    "autoload": {
+        "psr-4": {
+            "Wttks\\JaHoliday\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Wttks\\JaHoliday\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Wttks\\JaHoliday\\JaHolidayServiceProvider"
+            ],
+            "aliases": {
+                "JaHoliday": "Wttks\\JaHoliday\\Facades\\JaHoliday"
+            }
+        }
+    },
+    "minimum-stability": "stable"
+}
