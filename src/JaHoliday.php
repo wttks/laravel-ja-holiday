@@ -242,9 +242,13 @@ class JaHoliday
             throw new HolidayDataUnreadableException("祝日 CSV の保存先がファイルとして読めません: {$this->storagePath}");
         }
 
-        // 一番近い「ある」ディレクトリまでさかのぼり、中を見られるか確かめる
+        // 一番近い「ある」ディレクトリまでさかのぼり、中を見られるか確かめる。
+        // 途中にリンク切れ・ファイルがあれば、保存先が一時的に見えないだけかもしれないので同梱に逃げない
         $dir = dirname($this->storagePath);
         while (! is_dir($dir) && dirname($dir) !== $dir) {
+            if (is_link($dir) || file_exists($dir)) {
+                throw new HolidayDataUnreadableException("祝日 CSV の保存先のフォルダが見えません（リンク切れ等）: {$dir}");
+            }
             $dir = dirname($dir);
         }
         if (! is_executable($dir)) {

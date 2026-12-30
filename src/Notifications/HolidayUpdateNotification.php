@@ -40,7 +40,7 @@ final class HolidayUpdateNotification extends Notification
         if ($this->event instanceof HolidayUpdateFailed) {
             return $mail->error()
                 ->subject("[{$app}] 祝日データの更新に失敗しました")
-                ->line('内閣府の祝日 CSV の取得・保存に失敗しました。保存済みの祝日データは書き換えていません。')
+                ->line('祝日データの更新（内閣府の CSV の取得・検証・保存、または --force の取り込み）に失敗しました。保存済みの祝日データは書き換えていません。')
                 ->line('いまの祝日データで判定できているか（祝日の判定でエラーになっていないか）を確かめてください。')
                 ->line('理由: '.self::plain($this->event->message))
                 ->line('翌年分が取り込めないままだと、その年の営業日を判定できません。');
@@ -48,8 +48,8 @@ final class HolidayUpdateNotification extends Notification
 
         if ($this->event instanceof HolidayUpdateStagedCancelled) {
             return $mail->subject("[{$app}] 見つけていた祝日データの変更を取り下げました")
-                ->line('見つけていた祝日データの変更は、内閣府のデータが元に戻ったため反映しません。')
-                ->line('いまの祝日データはそのままです。');
+                ->line('見つけていた祝日データの変更は、内閣府のデータといまの祝日データの差が無くなったため取り下げました（内閣府のデータが元に戻った等）。')
+                ->line('止めていた変更の --force の識別子も使えなくなりました。');
         }
 
         if ($this->event instanceof HolidayUpdateRejected) {
