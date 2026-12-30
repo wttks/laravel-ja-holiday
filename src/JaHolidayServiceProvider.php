@@ -77,7 +77,8 @@ class JaHolidayServiceProvider extends ServiceProvider
                 (string) $app['config']->get('ja-holiday.source_url'),
                 (int) $app['config']->get('ja-holiday.timeout', 30),
                 max(0, (int) $app['config']->get('ja-holiday.settle_days', 0)),
-                array_values(array_map('strval', (array) $app['config']->get('ja-holiday.settle_excluded_days', []))),
+                // 文字列以外は空文字にして、更新時の書式の検証で失敗させる（ここで例外にしない）
+                array_values(array_map(static fn (mixed $day): string => is_string($day) ? $day : '', (array) $app['config']->get('ja-holiday.settle_excluded_days', []))),
             );
         });
     }

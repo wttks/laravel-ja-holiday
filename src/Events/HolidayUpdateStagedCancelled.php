@@ -5,6 +5,6 @@ declare(strict_types=1);
 namespace Wttks\JaHoliday\Events;
 
 /**
- * 反映待ちにしていた変更を取り下げた（待つ間に内閣府のデータが元に戻り、変更が無くなった）
+ * 見つけていた変更（反映待ち・止めたもの）を取り下げた（待つ間に内閣府のデータが元に戻る等で、いまのデータとの差が無くなった）
  */
 final class HolidayUpdateStagedCancelled {}
