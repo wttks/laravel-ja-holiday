@@ -9,10 +9,6 @@
             <directory>tests</directory>
         </testsuite>
     </testsuites>
-    <php>
-        <env name="DB_CONNECTION" value="sqlite"/>
-        <env name="DB_DATABASE" value=":memory:"/>
-    </php>
     <source>
         <include>
             <directory>src</directory>
