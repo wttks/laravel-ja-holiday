@@ -11,7 +11,8 @@ use Wttks\JaHoliday\Exceptions\InvalidHolidayDataException;
 /**
  * 内閣府の祝日 CSV（「国民の祝日・休日月日,国民の祝日・休日名称」）を読む。
  *
- * 1か所でもおかしければ全体を失敗にする（一部だけ読めたデータで祝日が消えるのを防ぐ）。
+ * 1行でもおかしければ全体を失敗にする（一部だけ読めたデータで祝日が消えるのを防ぐ）。
+ * 件数・年の連続などデータ全体の検証は HolidayDataValidator が行う。
  */
 final class HolidayCsvParser
 {
@@ -20,12 +21,11 @@ final class HolidayCsvParser
 
     /**
      * @param  string  $raw  CSV の中身（SJIS のまま渡してよい。文字コードは laravel-csv が判定する）
-     * @param  int  $minRows  これより少なければ壊れているとみなす
      * @return array<string, string> 'Y-m-d' => 祝日名（日付順）
      *
      * @throws InvalidHolidayDataException
      */
-    public function parse(string $raw, int $minRows = 1): array
+    public function parse(string $raw): array
     {
         if (trim($raw) === '') {
             throw new InvalidHolidayDataException('祝日 CSV が空です。');
@@ -43,35 +43,35 @@ final class HolidayCsvParser
         }
 
         $holidays = [];
-        foreach ($rows as $index => $row) {
-            // 見出しが1行目なので、データの行番号は +2
-            $line = $index + 2;
+        // 行番号は「データの何件目か」（空行は数えない）。見出しの次を1件目とする
+        foreach (array_values($rows) as $index => $row) {
+            $no = $index + 1;
 
             if (count($row) < 2) {
-                throw new InvalidHolidayDataException("祝日 CSV の {$line} 行目の列が足りません。");
+                throw new InvalidHolidayDataException("祝日 CSV の {$no} 件目の列が足りません。");
+            }
+
+            foreach (array_slice($row, 2) as $extra) {
+                if (trim((string) $extra) !== '') {
+                    throw new InvalidHolidayDataException("祝日 CSV の {$no} 件目に余分な列があります。");
+                }
             }
 
             $date = $this->normalizeDate((string) $row[0]);
             if ($date === null) {
-                throw new InvalidHolidayDataException("祝日 CSV の {$line} 行目の日付が読めません。");
+                throw new InvalidHolidayDataException("祝日 CSV の {$no} 件目の日付が読めません。");
             }
 
-            $name = trim((string) $row[1]);
-            if ($name === '') {
-                throw new InvalidHolidayDataException("祝日 CSV の {$line} 行目の祝日名が空です。");
+            $name = $this->normalizeName((string) $row[1]);
+            if ($name === null) {
+                throw new InvalidHolidayDataException("祝日 CSV の {$no} 件目（{$date}）の祝日名がおかしい（空・改行・制御文字・文字化け）です。");
             }
 
             if (isset($holidays[$date])) {
-                throw new InvalidHolidayDataException("祝日 CSV の {$line} 行目の日付 {$date} が重複しています。");
+                throw new InvalidHolidayDataException("祝日 CSV の {$no} 件目の日付 {$date} が重複しています。");
             }
 
             $holidays[$date] = $name;
-        }
-
-        if (count($holidays) < $minRows) {
-            throw new InvalidHolidayDataException(
-                '祝日 CSV の件数が少なすぎます（'.count($holidays)."件・最低 {$minRows}件）。途中で切れた可能性があります。"
-            );
         }
 
         ksort($holidays);
@@ -94,5 +94,20 @@ final class HolidayCsvParser
         }
 
         return sprintf('%04d-%02d-%02d', $year, $month, $day);
+    }
+
+    /**
+     * 前後の空白（全角含む）を除いた祝日名。空・改行や制御文字入り・壊れた UTF-8 なら null
+     * （引用符の閉じ忘れで後ろの行が名前に吸い込まれた場合は改行が入るのでここで止まる）
+     */
+    private function normalizeName(string $value): ?string
+    {
+        if (! mb_check_encoding($value, 'UTF-8') || preg_match('/[\x00-\x1F\x7F]/u', $value)) {
+            return null;
+        }
+
+        $name = (string) preg_replace('/\A[\s\x{3000}]+|[\s\x{3000}]+\z/u', '', $value);
+
+        return $name === '' ? null : $name;
     }
 }
