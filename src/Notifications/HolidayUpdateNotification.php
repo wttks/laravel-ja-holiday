@@ -9,6 +9,7 @@ use Illuminate\Notifications\Notification;
 use Wttks\JaHoliday\Events\HolidaysUpdated;
 use Wttks\JaHoliday\Events\HolidayUpdateFailed;
 use Wttks\JaHoliday\Events\HolidayUpdateRejected;
+use Wttks\JaHoliday\Events\HolidayUpdateStaged;
 use Wttks\JaHoliday\Review\ReviewResult;
 
 /**
@@ -17,7 +18,7 @@ use Wttks\JaHoliday\Review\ReviewResult;
 final class HolidayUpdateNotification extends Notification
 {
     public function __construct(
-        private readonly HolidaysUpdated|HolidayUpdateRejected|HolidayUpdateFailed $event,
+        private readonly HolidaysUpdated|HolidayUpdateRejected|HolidayUpdateFailed|HolidayUpdateStaged $event,
     ) {}
 
     /**
@@ -50,11 +51,18 @@ final class HolidayUpdateNotification extends Notification
                 ->line('内閣府の祝日 CSV に変更がありましたが、確認役が取り込みを止めました。')
                 ->line("内容を確かめ、正しければ `php artisan ja-holiday:update --force={$this->event->pendingId}` で取り込んでください。")
                 ->line('止めた変更の日付を過ぎると --force でも取り込めません（過去の祝日は変わらないため）。その場合は README の「手で置く」を参照してください。');
+        } elseif ($this->event instanceof HolidayUpdateStaged) {
+            $mail->subject("[{$app}] 祝日データの変更を見つけました（{$this->event->applyOn} に反映予定）")
+                ->line("内閣府の祝日 CSV に変更がありました。すぐには反映せず、{$this->event->applyOn} 以降の最初の更新で反映します。")
+                ->line('それまでに内閣府が直した場合は、直した内容で数え直します（変更が無くなれば反映しません）。');
         } else {
             $mail->subject("[{$app}] 祝日データを更新しました")
                 ->line($this->event->forced
                     ? '内閣府の祝日 CSV の変更を、--force で取り込みました。'
                     : '内閣府の祝日 CSV の変更を取り込みました。');
+            if ($this->event->note !== '') {
+                $mail->line($this->event->note);
+            }
         }
 
         $mail->line('変更:');

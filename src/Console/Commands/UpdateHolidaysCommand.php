@@ -41,6 +41,14 @@ class UpdateHolidaysCommand extends Command
 
         if ($result['status'] === HolidayUpdater::STATUS_UNCHANGED) {
             $this->info("祝日データに変更はありません: {$result['count']}件（{$result['first_year']}〜{$result['last_year']}年）");
+        } elseif ($result['status'] === HolidayUpdater::STATUS_STAGED) {
+            $this->info("祝日データの変更を反映待ちにしました: {$result['apply_on']} 以降の更新で反映します");
+            foreach ($result['changes']->lines() as $line) {
+                $this->line('  '.$line);
+            }
+            if ($result['review'] !== null) {
+                $this->line("  確認役: {$result['review']->reviewer}".($result['review']->fallback ? '（機械判定に戻した）' : '')." — {$result['review']->reason}");
+            }
         } else {
             $this->info("祝日データを更新しました: {$result['count']}件（{$result['first_year']}〜{$result['last_year']}年）");
             foreach ($result['changes']->lines() as $line) {
@@ -48,6 +56,9 @@ class UpdateHolidaysCommand extends Command
             }
             if ($result['review'] !== null) {
                 $this->line("  確認役: {$result['review']->reviewer}".($result['review']->fallback ? '（機械判定に戻した）' : '')." — {$result['review']->reason}");
+            }
+            if ($result['note'] !== '') {
+                $this->line('  '.$result['note']);
             }
         }
         $this->line("  保存先: {$result['path']}");
